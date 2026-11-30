@@ -85,7 +85,7 @@ function foliageMats(Q) {
 export function buildWorld(seed, Q) {
   let Hmesh = null;
   let world_bake = () => {}, world_dispose = () => {};
-  let sodGeo = null, Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  let world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
   const meshes = {};
   // ---------- river & island shape ----------
   // river: straight calm reach at the island, then big bends up- and downstream (S-curve)
@@ -699,31 +699,50 @@ export function buildWorld(seed, Q) {
       for (let k = 0; k < 60; k++) { if (H(x, z) < -0.15) break; z += dz * 0.3; }
       snag(x - 0.5, z - dz * 1.2, sbSide * Math.PI / 2 + (R() - 0.5) * 0.6);
     }
-    // ---------- the cliff: trees at the edge, a fallen one, roots, the overhanging sod, slumped blocks, driftwood ----------
+    // ---------- the cliff: trees at the edge, a fallen one, roots, slumped blocks, driftwood ----------
     {
-      const Rkeep = Rsrc; Rsrc = RC; // own random stream: the rest of the world keeps its layout
+      const Rkeep = Rsrc; Rsrc = RC; const cliffRoots = []; world_cliffRoots = cliffRoots; // own random stream: the rest of the world keeps its layout
       const out = new V3(0, 0, -cliffSide); // toward the water
       const edge = (x) => { const d0 = hwAt(x) + cliffOff(x), z = mz(x) + cliffSide * d0; return { x, z, d0, T: H(x, mz(x) + cliffSide * (d0 + 0.8)) }; };
       const at = (x, dd) => [x, mz(x) + cliffSide * dd];
+      // the real brink, read off the surface itself: walking from the land toward the water, the first place
+      // where the ground falls away steeply (> ~50°). The design line edge() can be off by metres in the niches.
+      const brink = (x) => {
+        const e = edge(x), hAt = (dd) => H(x, mz(x) + cliffSide * dd);
+        for (let dd = e.d0 + 4; dd > e.d0 - 4; dd -= 0.1) if (hAt(dd) - hAt(dd - 0.1) > 0.12) return { d: dd, T: hAt(dd) };
+        return { d: e.d0, T: hAt(e.d0) };
+      };
+      const outAt = (x, dd, y) => { // first place outward from dd where the ground is below y: a root hangs free there
+        for (let k = 0; k < 40; k++, dd -= 0.05) if (H(x, mz(x) + cliffSide * dd) < y - 0.03) return dd;
+        return null; // no free air within 2 m: the slope is gentle here, the root stays in the earth
+      };
       const cRoot = C('#4a3a2c'), cRoot2 = C('#6b5640'), cHum = C('#4a3828'), cSodG = C('#56682f'), cLoam = C('#7d5a3a'), cDwC = C('#8e8474');
       // trees and bushes right at the edge, one leaning out
       const treeXs = [cliffX - 30 + R() * 8, cliffX + 4 + R() * 8, cliffX + 28 + R() * 6];
       treeXs.forEach((tx, k) => {
         if (gully(tx) > 0.3) tx += 3;
-        const e = edge(tx), [x, z] = at(tx, e.d0 + 1.0 + R() * 0.6);
+        const [x, z] = at(tx, brink(tx).d + 1.0 + R() * 0.6);
         const lean = k === 1 ? new V3(out.x * 0.35, 1, out.z * 0.35) : null;
         tree(x, z, k === 2 ? 'oak' : 'birch', lean, 0.5);
         // its roots laid bare by the falling face, hanging down the wall
         for (let j = 0; j < 7; j++) {
-          const xx = tx + (R() - 0.5) * 2.2, ee = edge(xx), y0 = ee.T - 0.15 - R() * 0.3;
-          const p0 = new V3(xx, y0, mz(xx) + cliffSide * (ee.d0 + 0.15));
-          const p1 = new V3(xx + (R() - 0.5) * 0.4, y0 - 0.4 - R() * 1.1, mz(xx) + cliffSide * (ee.d0 - 0.12 - R() * 0.25));
-          trunkAcc.add(limbGeo(p0, p1, 0.025 + R() * 0.03, 0.006, 4, 2), () => (R() < 0.5 ? cRoot : cRoot2), () => 0);
+          const xx = tx + (R() - 0.5) * 2.2, bk = brink(xx), y0 = bk.T - 0.12 - R() * 0.3;
+          const p0 = new V3(xx, y0, mz(xx) + cliffSide * (bk.d + 0.08)); // starts in the earth just behind the face
+          // it hangs down the face, lying on it (a few cm off the earth), not cutting through it
+          const x1 = xx + (R() - 0.5) * 0.4, y1 = y0 - 0.4 - R() * 1.1, free = 0.04 + R() * 0.12, r0 = 0.025 + R() * 0.03, cr = R() < 0.5 ? cRoot : cRoot2;
+          let pa = p0;
+          for (let k = 1; k <= 4; k++) {
+            const t = k / 4, x = xx + (x1 - xx) * t, y = y0 + (y1 - y0) * t;
+            const od = outAt(x, bk.d + 0.1, y); if (od === null) break;
+            const pb = new V3(x, y, mz(x) + cliffSide * (od - 0.03 - free * t));
+            trunkAcc.add(limbGeo(pa, pb, r0 * (1 - 0.18 * (k - 1)), r0 * (1 - 0.18 * k), 4, 1), () => cr, () => 0);
+            cliffRoots.push([pa, pb]); pa = pb;
+          }
         }
       });
       { // a birch that went down with a slump: its root plate torn up on the edge, the trunk down the face into the water
         let fx = cliffX - 8 + R() * 10; if (gully(fx) > 0.3) fx += 3;
-        const e = edge(fx), [x, z] = at(fx, e.d0 + 0.3), base = new V3(x, e.T + 0.25, z);
+        const e = edge(fx), bk = brink(fx), [x, z] = at(fx, bk.d + 0.3), base = new V3(x, H(x, z) + 0.25, z);
         const [tx2, tz2] = at(fx + 3.5, e.d0 - 8.5), tip = new V3(tx2, -0.25, tz2), mid = base.clone().lerp(tip, 0.45); mid.y += 0.5;
         const cB = C('#d9d6cc'), cBd = C('#2d2a26');
         const birchC = (v) => tmp.copy(cB).lerp(cBd, smoothNoise(v) > 0.55 ? 0.85 : 0.05).multiplyScalar(0.8 + 0.2 * N.n2(v.x * 3, v.z * 3));
@@ -743,46 +762,13 @@ export function buildWorld(seed, Q) {
           trunkAcc.add(limbGeo(p0, p1, 0.045, 0.01, 4, 2), () => cRoot, () => 0); }
         trunks.push([x, z, 0.5]);
       }
-      // the overhanging sod along the top edge: a mat of turf 12-20 cm thick, sticking out 15-45 cm and sagging,
-      // torn at the gullies and here and there; roots and rootlets hang from under it
-      {
-        const pos = [], col = [];
-        const quad = (a, b, c, d, nWant, ca, cb) => {
-          const n = new V3().subVectors(b, a).cross(new V3().subVectors(d, a));
-          const tri = n.dot(nWant) >= 0 ? [a, b, c, a, c, d] : [a, c, b, a, d, c];
-          for (const v of tri) { pos.push(v.x, v.y, v.z); const cc = (v === a || v === d) ? ca : cb; col.push(cc.r, cc.g, cc.b); }
-        };
-        let prev = null;
-        for (let x = cxa + 10; x <= cxb - 10; x += 0.35) {
-          const f = cliffFall(x), torn = gully(x) > 0.1 || N.n2(x * 0.21, 4.4) < -0.45;
-          if (f < 0.55 || torn) { prev = null; continue; }
-          const e = edge(x), ov = 0.15 + 0.3 * (N.n2(x * 0.3, 7.7) * 0.5 + 0.5), th = 0.12 + 0.08 * (N.n2(x * 0.5, 1.9) * 0.5 + 0.5), sag = 0.05 + 0.12 * (N.n2(x * 0.4, 3.3) * 0.5 + 0.5);
-          const pz = (dd) => mz(x) + cliffSide * dd;
-          const A = new V3(x, e.T + 0.02, pz(e.d0 + 0.6)), B = new V3(x, e.T - sag, pz(e.d0 - ov)), Cc = new V3(x, e.T - sag - th, pz(e.d0 - ov + 0.04)), D = new V3(x, e.T - th - 0.1, pz(e.d0 + 0.25));
-          const cur = { A, B, C: Cc, D, T: e.T, d0: e.d0 };
-          if (prev && (Math.abs(prev.T - e.T) > 0.2 || Math.abs(prev.d0 - e.d0) > 0.3)) prev = null; // a step in the edge: the turf is torn there
-          if (prev) {
-            const g1 = tmp.copy(cSodG).multiplyScalar(0.85 + 0.3 * N.n2(x * 2, 1)).clone();
-            quad(prev.A, cur.A, cur.B, prev.B, new V3(0, 1, 0), g1, g1);
-            quad(prev.B, cur.B, cur.C, prev.C, out, cHum, cHum);
-            quad(prev.C, cur.C, cur.D, prev.D, new V3(0, -1, 0), cHum, cHum);
-            // rootlets hanging from the underside
-            if (R() < 0.55) { const p0 = cur.C.clone().lerp(cur.D, R() * 0.6), ln = 0.15 + R() * 0.6;
-              trunkAcc.add(limbGeo(p0, p0.clone().add(new V3((R() - 0.5) * 0.15, -ln, out.z * 0.05 * R())), 0.008 + R() * 0.012, 0.002, 3, 2), () => (R() < 0.6 ? cRoot : cRoot2), () => 0); }
-          }
-          prev = cur;
-        }
-        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-        g.setAttribute('sway', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3), 1)); g.computeVertexNormals();
-        sodGeo = g; // meshed once the bark material exists
-      }
-      // slumped blocks of earth at the foot (some with their turf still on top), a few in the water
+      // slumped blocks of bare earth at the foot, a few in the water (no turf caps: they read as slabs)
       for (let k = 0, made = 0; k < 80 && made < 9; k++) {
         const x = cxa + 14 + R() * (cliffL - 28); if (cliffFall(x) < 0.6) continue;
         const e = edge(x), r = 0.35 + R() * 0.55, dd = e.d0 - 1.1 - r * 0.6 - R() * (made < 3 ? 4.5 : 2.0), [bx, bz] = at(x, dd), h = H(bx, bz);
         if (h > 1.2) continue; // must lie at the foot, not on the face
         if (rockList.some(([rx, rz, rr]) => Math.hypot(rx - bx, rz - bz) < rr + r)) continue;
-        const turf = R() < 0.4, tilt = R();
+        R(); const turf = false, tilt = R(); /* R() kept so the layout stays */
         rockAcc.add(blobGeo(N, new V3(bx, Math.max(h, -0.6) + r * 0.1, bz), r, 0.55 + 0.2 * R(), 1, 0.42), (v, n) => {
           const up = n.y > 0.45 + tilt * 0.3;
           return tmp.copy(turf && up ? cSodG : cLoam).multiplyScalar(0.75 + 0.35 * N.n2(v.x * 3, v.z * 3 + v.y * 5)).lerp(cHum, turf && n.y > 0.1 && !up ? 0.5 : 0);
@@ -981,7 +967,6 @@ export function buildWorld(seed, Q) {
   const barkMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32);
   const addAcc = (acc, mat, cast = true) => { if (!acc.p.length) return; const m = new THREE.Mesh(acc.build(), mat); m.castShadow = cast; m.receiveShadow = true; group.add(m); };
   addAcc(trunkAcc, barkMat); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, barkMat);
-  if (sodGeo) { const m = new THREE.Mesh(sodGeo, barkMat); m.castShadow = true; m.receiveShadow = true; group.add(m); }
   const folMat = FM.mk('foliage', 0.32), bushMat = FM.mk('bushfol', 0.32);
   for (const [acc, mat] of [[cardAcc, folMat], [bushCards, bushMat]]) {
     if (!acc.p.length) continue;
@@ -1560,12 +1545,19 @@ export function buildWorld(seed, Q) {
     meshes.rain = new THREE.LineSegments(g, rainMaterial()); meshes.rain.frustumCulled = false; meshes.rain.renderOrder = 5; group.add(meshes.rain);
   }
   {
-    const n = Q.ff, pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
+    // at most 10 over the island (5 on low), the rest spread along both banks; over the island they keep to cover
+    // (bushes, trees, reeds) and the water by the shore, the open meadow gets only a few
+    const n = Q.ff, nIsle = Math.min(10, Math.round(n / 3)), pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
+    const nearCover = (x, z) => trunks.some((t) => (t[0] - x) ** 2 + (t[1] - z) ** 2 < 16) || reedPts.some((r) => (r.x - x) ** 2 + (r.z - z) ** 2 < 9);
     for (let i = 0; i < n; i++) {
       let p = null;
-      for (let t = 0; t < 60 && !p; t++) {
-        if (R() < 0.65) { const c = randIsland(0.8, 5); if (c && H(c[0], c[1]) > 0.35) p = new THREE.Vector3(c[0], H(c[0], c[1]) + 0.4 + R() * 1.2, c[1]); }
-        else { const x = (R() * 2 - 1) * 160, z = mz(x) + (R() < 0.5 ? -1 : 1) * (hwAt(x) + 6 + R() * 20), h = H(x, z); if (h > 0.8) p = new THREE.Vector3(x, h + 0.4 + R() * 1.2, z); }
+      for (let t = 0; t < 120 && !p; t++) {
+        if (i < nIsle) {
+          if (R() < 0.3) { // over the water just off the island's shore
+            const u = (R() * 2 - 1) * irx * 1.3, v = (R() * 2 - 1) * irz * 1.3, x = u * ca - v * sa, z = zc0 + u * sa + v * ca, e = islandE(x, z);
+            if (e > 1.0 && e < 1.2 && H(x, z) < 0) p = new THREE.Vector3(x, 0.3 + R() * 0.8, z);
+          } else { const c = randIsland(0.95, 5); if (c && H(c[0], c[1]) > 0.35 && (nearCover(c[0], c[1]) || R() < 0.25)) p = new THREE.Vector3(c[0], H(c[0], c[1]) + 0.4 + R() * 1.2, c[1]); }
+        } else { const x = (R() * 2 - 1) * 160, z = mz(x) + (R() < 0.5 ? -1 : 1) * (hwAt(x) + 6 + R() * 20), h = H(x, z); if (h > 0.8) p = new THREE.Vector3(x, h + 0.4 + R() * 1.2, z); }
       }
       if (!p) p = new THREE.Vector3(0, -50, 0);
       pos.set([p.x, p.y, p.z], i * 3); seeds.set([R() + 0.3, R() + 0.3, R() + 0.3, R()], i * 4);
@@ -1588,7 +1580,7 @@ export function buildWorld(seed, Q) {
   }
   if (!spawn) spawn = [0, zc0];
 
-  return { snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
+  return { cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

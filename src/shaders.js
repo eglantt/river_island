@@ -240,11 +240,20 @@ export function skyMaterial() {
           // stars + milky way
           if (uNight > 0.01) {
             vec3 p = d * 130.0; vec3 c = floor(p); float h = hash(c);
-            if (h > 0.965) {
+            if (h > 0.99) { // fewer cells than before: every star now actually shows, none hide between pixels
               vec3 o = vec3(hash(c+1.3), hash(c+2.7), hash(c+5.1)) - 0.5;
-              float dist = length(fract(p) - 0.5 - o*0.55);
-              float s = (1.0 - smoothstep(0.0, 0.17, dist)) * (0.35 + (h-0.965)/0.035);
-              float tw = 0.65 + 0.35*sin(uTime*(1.5 + h*9.0) + h*80.0);
+              vec3 q = fract(p) - 0.5 - o*0.15;
+              // a soft round spot at least ~2 px across, sized from the pixel footprint: a star smaller than a pixel
+              // blinks on and off and hops between pixels as the view turns even a little
+              float px = length(fwidth(p)) * 0.577, sg = clamp(0.8*px, 0.065, 0.14);
+              float s = exp(-dot(q, q) / (2.0*sg*sg)) * (0.35 + (h-0.99)/0.01) * min(1.0, 0.0043/(sg*sg)); // same light in a wider spot
+              // most stars shine steadily; the brightest and the low ones scintillate, slowly and irregularly,
+              // stronger near the horizon, hardly at the zenith
+              float low = 1.0 - smoothstep(0.05, 0.5, d.y);
+              float sel = clamp(smoothstep(0.9955, 0.998, h) + low * step(0.5, fract(h*91.7)), 0.0, 1.0);
+              float amp = sel * (0.1 + 0.15*low) * (0.25 + 0.75*low);
+              float f1 = 6.2832 * (0.3 + 0.7*fract(h*37.3));
+              float tw = 1.0 - amp * (0.5 + 0.5*(0.6*sin(uTime*f1 + h*80.0) + 0.4*sin(uTime*f1*1.618 + h*13.0)));
               col += vec3(0.85, 0.9, 1.0) * s * tw * 1.4 * uNight * smoothstep(0.0, 0.25, d.y);
             }
             vec3 ax = normalize(vec3(0.45, 0.35, -0.82));
