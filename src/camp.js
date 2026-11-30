@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Acc, limbGeo, blobGeo, sm } from './world.js';
+import { Acc, limbGeo, curveLimbGeo, blobGeo, sm } from './world.js';
 import { U, patch } from './shaders.js';
 import { rng } from './noise.js';
 
@@ -134,12 +134,30 @@ export function createCamp(world, Q, scene, coarse) {
       inAcc.add(bag, (v) => (Math.abs(Math.abs(v.x) - 0.22) < 0.03 ? cStrap : (N.n2(v.x * 9, v.y * 9) > 0 ? cBag : cBag2)), () => 0);
       for (const sx of [-1, 1]) { const end = new THREE.CircleGeometry(0.15, 14); end.rotateY(sx * Math.PI / 2); end.translate(sx * 0.39, 0.2 + gl(0, -L / 2 + 0.3), -L / 2 + 0.3); inAcc.add(end, (v) => tmp.copy(cBag2).lerp(cBag, Math.hypot(v.y - 0.2, v.z + L / 2 - 0.3) * 5), () => 0); }
       const px = 0.32 * (R() < 0.5 ? -1 : 1), pz = 0.15; /* well clear of the sloping roof (it is only ~0.55 m high at 0.8 m from the axis) */
-      const body = new THREE.BoxGeometry(0.2, 0.46, 0.32, 2, 3, 2); body.translate(0, 0.28, 0);
-      const BP = body.attributes.position; for (let i = 0; i < BP.count; i++) { BP.setX(i, BP.getX(i) * (1 - 0.15 * (BP.getY(i) - 0.05))); BP.setZ(i, BP.getZ(i) * (0.95 + 0.1 * Math.sin(BP.getY(i) * 6))); }
-      body.computeVertexNormals();
-      const flap = new THREE.BoxGeometry(0.22, 0.05, 0.34); flap.translate(0, 0.52, 0.01);
-      const pocket = new THREE.BoxGeometry(0.07, 0.18, 0.22); pocket.translate(-Math.sign(px) * 0.12, 0.22, 0);
-      for (const g of [body, flap, pocket]) { g.rotateZ(-Math.sign(px) * 0.12); g.translate(px, gl(px, pz) + 0.02, pz); inAcc.add(g, (v) => (g === body ? cPack : cPack2), () => 0); }
+      // a soft rucksack: rounded body (superellipsoid), a bit narrower toward the top, bulging walls and creases;
+      // a domed lid flap, a rounded front pocket, two shoulder straps against the wall, a carry loop on top
+      const sgn = Math.sign(px);
+      const softBox = (w, h, d, e, wob = 0) => {
+        const g = new THREE.SphereGeometry(1, 20, 14), P = g.attributes.position;
+        const f = (v) => Math.sign(v) * Math.pow(Math.abs(v), e);
+        for (let i = 0; i < P.count; i++) {
+          const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+          let X = f(x) * w / 2, Y = f(y) * h / 2, Z = f(z) * d / 2;
+          if (wob) { const k = 1 + wob * (Math.sin(Y * 23 + Z * 9) * 0.5 + Math.sin(Z * 31 - Y * 7) * 0.5); X *= k; Z *= 1 + wob * 0.5 * Math.sin(Y * 17); }
+          P.setXYZ(i, X, Y, Z);
+        }
+        g.computeVertexNormals(); return g;
+      };
+      const body = softBox(0.2, 0.46, 0.32, 0.45, 0.025); { const P = body.attributes.position;
+        for (let i = 0; i < P.count; i++) { const y = P.getY(i), k = 1 - 0.16 * (y + 0.23) / 0.46; P.setX(i, P.getX(i) * k + (P.getX(i) * -sgn < 0 ? 0 : 0.015 * Math.cos(y * 6))); P.setZ(i, P.getZ(i) * (0.93 + 0.07 * k)); }
+        body.computeVertexNormals(); body.translate(0, 0.25, 0); }
+      const flap = softBox(0.2, 0.06, 0.31, 0.5); { const P = flap.attributes.position;
+        for (let i = 0; i < P.count; i++) { const x = P.getX(i) * -sgn; if (x > 0) P.setY(i, P.getY(i) - x * x * 4.5); } flap.computeVertexNormals(); flap.translate(-sgn * 0.01, 0.48, 0); }
+      const pocket = softBox(0.07, 0.17, 0.21, 0.5, 0.02); pocket.translate(-sgn * 0.1, 0.2, 0);
+      const parts = [[body, cPack], [flap, cPack2], [pocket, cPack2]];
+      for (const zz of [-0.075, 0.075]) parts.push([curveLimbGeo([new THREE.Vector3(sgn * 0.085, 0.44, zz), new THREE.Vector3(sgn * 0.13, 0.34, zz * 1.1), new THREE.Vector3(sgn * 0.13, 0.17, zz * 1.2), new THREE.Vector3(sgn * 0.085, 0.07, zz * 1.3)], [0.011, 0.013, 0.013, 0.01], 5), cPack2]);
+      parts.push([curveLimbGeo([new THREE.Vector3(sgn * 0.04, 0.47, -0.04), new THREE.Vector3(sgn * 0.045, 0.52, 0), new THREE.Vector3(sgn * 0.04, 0.47, 0.04)], [0.007, 0.008, 0.007], 4), cPack2]);
+      for (const [g, c] of parts) { g.rotateZ(-sgn * 0.12); g.translate(px, gl(px, pz) + 0.02, pz); inAcc.add(g, () => c, () => 0); }
     }
     const inside = new THREE.Mesh(inAcc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'tentin', 0)); inside.receiveShadow = true;
     const tg = new THREE.Group(); tg.add(tent, poles, ropes, inside);

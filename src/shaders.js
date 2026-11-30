@@ -231,6 +231,8 @@ export function skyMaterial() {
       varying vec3 vDir;
       ${CLOUD}${SKYFN}
       float hash(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+      // stars: a hash with different weights per axis (the one above is symmetric in x, y, z, so the sky mirrored itself)
+      float hashS(vec3 p){ p = fract(p * vec3(0.1031, 0.11369, 0.13787)); p += dot(p, p.yzx + 19.19); return fract((p.x + p.y) * p.z); }
       void main(){
         vec3 d = normalize(vDir);
         vec3 col = skyBase(d);
@@ -239,13 +241,14 @@ export function skyMaterial() {
         if (d.y > 0.0) {
           // stars + milky way
           if (uNight > 0.01) {
-            vec3 p = d * 130.0; vec3 c = floor(p); float h = hash(c);
-            if (h > 0.99) { // fewer cells than before: every star now actually shows, none hide between pixels
-              vec3 o = vec3(hash(c+1.3), hash(c+2.7), hash(c+5.1)) - 0.5;
-              vec3 q = fract(p) - 0.5 - o*0.15;
+            vec3 p = d * 130.0; vec3 c = floor(p); float h = hashS(c);
+            // a star only where its cell outranks all six neighbours: no two stars in adjacent cells (no "pairs")
+            if (h > 0.99 && h > max(max(hashS(c+vec3(1,0,0)), hashS(c-vec3(1,0,0))), max(max(hashS(c+vec3(0,1,0)), hashS(c-vec3(0,1,0))), max(hashS(c+vec3(0,0,1)), hashS(c-vec3(0,0,1)))))) {
+              vec3 o = vec3(hashS(c+17.3), hashS(c+31.7), hashS(c+53.1)) - 0.5;
+              vec3 q = fract(p) - 0.5 - o*0.34; // well off the cell centre, so the stars do not sit on a grid
               // a soft round spot at least ~2 px across, sized from the pixel footprint: a star smaller than a pixel
               // blinks on and off and hops between pixels as the view turns even a little
-              float px = length(fwidth(p)) * 0.577, sg = clamp(0.8*px, 0.065, 0.14);
+              float px = length(fwidth(p)) * 0.577, sg = clamp(0.8*px, 0.065, 0.11);
               float s = exp(-dot(q, q) / (2.0*sg*sg)) * (0.35 + (h-0.99)/0.01) * min(1.0, 0.0043/(sg*sg)); // same light in a wider spot
               // most stars shine steadily; the brightest and the low ones scintillate, slowly and irregularly,
               // stronger near the horizon, hardly at the zenith

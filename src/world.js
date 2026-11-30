@@ -41,6 +41,19 @@ export function limbGeo(p0, p1, r0, r1, segs = 6, hseg = 2) {
   return g;
 }
 
+// one continuous bent limb through several points (no seams or cut faces at the bends); radius varies smoothly
+export function curveLimbGeo(pts, rads, segs = 8, steps = 0) {
+  const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal'), ns = steps || Math.max(6, pts.length * 4);
+  const g = new THREE.TubeGeometry(curve, ns, 1, segs, false), P = g.attributes.position, c = new THREE.Vector3(), v = new THREE.Vector3();
+  const radAt = (t) => { const f = t * (rads.length - 1), i = Math.min(rads.length - 2, Math.floor(f)), u = f - i, k = u * u * (3 - 2 * u); return rads[i] + (rads[i + 1] - rads[i]) * k; };
+  for (let i = 0; i <= ns; i++) {
+    const t = i / ns; curve.getPointAt(t, c); const r = radAt(t);
+    for (let j = 0; j <= segs; j++) { const k = i * (segs + 1) + j; v.fromBufferAttribute(P, k).sub(c).multiplyScalar(r).add(c); P.setXYZ(k, v.x, v.y, v.z); }
+  }
+  g.computeVertexNormals(); g.userData.curve = curve;
+  return g;
+}
+
 // flat (slightly domed) disc closing a cylinder end, with concentric rings of vertices for the cut-wood colouring
 export function capDisc(c, axis, r, segs = 8, rings = 3, dome = 0.05) {
   const ax = axis.clone().normalize(), u = new THREE.Vector3(Math.abs(ax.y) < 0.9 ? 0 : 1, Math.abs(ax.y) < 0.9 ? 1 : 0, 0).cross(ax).normalize(), w = new THREE.Vector3().crossVectors(ax, u);
@@ -85,7 +98,7 @@ function foliageMats(Q) {
 export function buildWorld(seed, Q) {
   let Hmesh = null;
   let world_bake = () => {}, world_dispose = () => {};
-  let world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
   const meshes = {};
   // ---------- river & island shape ----------
   // river: straight calm reach at the island, then big bends up- and downstream (S-curve)
@@ -509,6 +522,13 @@ export function buildWorld(seed, Q) {
     trunkAcc.add(capDisc(p1, ax, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, ax, r1, weather), () => 0);
     trunkAcc.add(capDisc(p0, ax.clone().negate(), r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, ax.clone().negate(), r0, weather), () => 0);
   }
+  function bentWood(pts, rads, segs, colorFn, weather = 0.18) {
+    const g = curveLimbGeo(pts, rads, segs), cv = g.userData.curve;
+    trunkAcc.add(g, colorFn, () => 0);
+    const p0 = cv.getPointAt(0), p1 = cv.getPointAt(1), t0 = cv.getTangentAt(0).negate(), t1 = cv.getTangentAt(1), r0 = rads[0], r1 = rads[rads.length - 1];
+    trunkAcc.add(capDisc(p1, t1, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, t1, r1, weather), () => 0);
+    trunkAcc.add(capDisc(p0, t0, r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, t0, r0, weather), () => 0);
+  }
   function emitBark(nodes, S, bt, colorFn, swayT, seed) {
     const emit = (g, nd) => barkAcc[bt].add(g, colorFn(nd), swayT, 1, 1); emit.count = 0;
     emit.cap = (g, nd) => { const u = g.userData; trunkAcc.add(g, woodEnd(u.c, u.axis, u.r, 0.12, u.broken), () => 0); };
@@ -747,7 +767,7 @@ export function buildWorld(seed, Q) {
         const cB = C('#d9d6cc'), cBd = C('#2d2a26');
         const birchC = (v) => tmp.copy(cB).lerp(cBd, smoothNoise(v) > 0.55 ? 0.85 : 0.05).multiplyScalar(0.8 + 0.2 * N.n2(v.x * 3, v.z * 3));
         function smoothNoise(v) { return N.n2(v.x * 2.3 + v.y * 9, v.z * 2.3) * 0.5 + 0.5; }
-        woodLimb(base, mid, 0.24, 0.19, 10, 3, birchC, 0.1); woodLimb(mid, tip, 0.19, 0.07, 9, 3, birchC, 0.1);
+        bentWood([base, base.clone().lerp(mid, 0.5), mid, mid.clone().lerp(tip, 0.5), tip], [0.24, 0.215, 0.19, 0.13, 0.07], 10, birchC, 0.1);
         // bare branches, broken short on the underside
         for (let j = 0; j < 15; j++) {
           const t0 = 0.28 + j * 0.047, p0 = base.clone().lerp(tip, t0); p0.y += Math.sin(t0 * Math.PI) * 0.45;
@@ -900,8 +920,8 @@ export function buildWorld(seed, Q) {
         // two slightly bent pieces, weathered grey-brown with lengthwise cracks and darker wet underside
         const side = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), pm = p0.clone().lerp(p1, 0.45).addScaledVector(side, (RB() - 0.5) * 0.5); pm.y += 0.04;
         const wood = (v, nrm) => tmp.copy(cDw3).multiplyScalar(0.62 + 0.22 * N.n2(v.x * 3.1, v.z * 3.1) + 0.14 * Math.abs(N.n2((v.x * Math.cos(a) + v.z * Math.sin(a)) * 1.2, (v.y + v.x * Math.sin(a) - v.z * Math.cos(a)) * 26))).lerp(cDw2, nrm && nrm.y < -0.2 ? 0.5 : 0);
-        woodLimb(p0, pm, r, r * 0.8, 9, 3, wood);
-        woodLimb(pm, p1, r * 0.8, r * 0.5, 9, 3, wood);
+        // one continuous bent trunk: no seam at the bend
+        bentWood([p0, p0.clone().lerp(pm, 0.5), pm, pm.clone().lerp(p1, 0.5), p1], [r, r * 0.9, r * 0.8, r * 0.66, r * 0.5], 10, wood);
         // what is left of the roots at the thick end: a swollen root collar and a few short, broken, uneven stubs,
         // most of them bent back and down into the sand
         trunkAcc.add(blobGeo(N, p0.clone().addScaledVector(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), 0.06), r * 1.35, 0.85, 1, 0.35), wood, () => 0);
@@ -931,7 +951,14 @@ export function buildWorld(seed, Q) {
         woodLimb(p0, p1, r, r * 0.8, 8, 3, logC);
         const m = p0.clone().lerp(p1, 0.6); woodLimb(m, m.clone().add(new THREE.Vector3(0.25, 0.28, side * 0.3)), r * 0.35, r * 0.15, 5, 1, logC);
         trunks.push([(x0 + x1) / 2, (z0 + z1) / 2, 0.35, 'log']); }
-      { const [x, z, h] = bp(bx + 4.5, 4.2), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
+      // the stump stands in the grass above the beach (not on the sand); where it would have been, a few stones
+      let sdd = 4.2; for (let dd = 2; dd < 14; dd += 0.25) { const [, , hh] = bp(bx + 4.5, dd); if (hh > 0.75) { sdd = dd + 0.8 + RB() * 0.7; break; } }
+      { const [ox, oz] = bp(bx + 4.5, 4.2), ns = 3 + Math.floor(RB() * 3);
+        for (let k = 0; k < ns; k++) { const rr = k === 0 ? 0.24 + RB() * 0.1 : 0.1 + RB() * 0.13, xx = ox + (RB() - 0.5) * 1.1, zz = oz + (RB() - 0.5) * 0.8, hh = H(xx, zz);
+          if (rockList.some(([a, b2, r2]) => Math.hypot(a - xx, b2 - zz) < (r2 + rr) * 0.9)) continue;
+          rockAcc.add(rockGeo(new THREE.Vector3(xx, hh + rr * (k === 0 ? 0.35 : 0.3 + RB() * 0.25), zz), rr, 0.55 + RB() * 0.15, RB), rockCol(RB() < 0.5 ? C('#8f887c') : C('#77716a')), () => 0); rockList.push([xx, zz, rr * 1.2]); }
+        trunks.push([ox, oz, 0.4, 'stones']); }
+      { const [x, z, h] = bp(bx + 4.5, sdd), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
         const stC = (v) => tmp.copy(cDw2).multiplyScalar(0.62 + 0.2 * N.n2(v.y * 30, v.x * 7));
         woodLimb(new THREE.Vector3(x, h - 0.1, z), top, r * 1.15, r, 9, 2, stC, 0.1);
         for (let k = 0; k < 5; k++) { const a = k * 1.256 + RB() * 0.5, ln = 0.35 + RB() * 0.3, s0 = new THREE.Vector3(x + Math.cos(a) * r * 0.8, h + 0.08, z + Math.sin(a) * r * 0.8);
@@ -1484,14 +1511,14 @@ export function buildWorld(seed, Q) {
       const padMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
       const pads = [], tint = new THREE.Color(), olive = C('#4a5e2c'), yel = C('#7a7038');
       // dense clumps: gaussian scatter around each spot, pads touch and overlap slightly
-      const placePad = (d) => {
+      const placePadIn = (list, grow = 1) => (d) => {
         for (let t = 0; t < 40; t++) {
-          const s = spots[Math.floor(R() * spots.length)], rad = s[2];
+          const s = list[Math.floor(R() * list.length)], rad = s[2] * grow;
           const gx = (R() + R() + R() - 1.5) * rad * 0.9, gz = (R() + R() + R() - 1.5) * rad * 0.7, x = s[0] + gx, z = s[1] + gz, h = H(x, z);
           if (h > -0.22 || h < -1.6 || onBar(x, z, 1.7)) continue;
           const r = 0.125 + R() * 0.075;
           if (pads.some(([a, b, rr]) => Math.hypot(a - x, b - z) < (r + rr) * 0.82)) continue;
-          pads.push([x, z, r]);
+          pads.push([x, z, r, s]);
           d.position.set(x, 0.025, z); d.rotation.set((R() - 0.5) * 0.04, R() * 6.28, (R() - 0.5) * 0.04); d.scale.set(r, 1, r);
           tint.copy(olive).offsetHSL((R() - 0.5) * 0.04, (R() - 0.5) * 0.1, (R() - 0.5) * 0.05);
           if (R() < 0.06) tint.lerp(yel, 0.3 + R() * 0.25);
@@ -1500,11 +1527,20 @@ export function buildWorld(seed, Q) {
         return null;
       };
       spots.forEach((sp) => sp.push(1.6 + R() * 1.3));
-      const nRed = Math.round(Q.lily * 0.3);
+      const nRed = Math.round(Q.lily * 0.3), placePad = placePadIn(spots);
       meshes.pads = instanced(padGeo(false), padMat, Q.lily - nRed, placePad);
       meshes.padsR = instanced(padGeo(true), padMat, nRed, placePad);
       meshes.padsR.renderOrder = 3;
       meshes.pads.renderOrder = 3;
+      // the clumps on the left of the tail bar (looking downstream, the -z side) get about 35 % more pads
+      const leftSp = spots.filter((sp) => sp[0] > TB.tx - 4 && sp[0] < TB.tx + TB.L + 15 && sp[1] < TB.oz + TB.dz * Math.max(0, (sp[0] - TB.ox) * TB.dx + (sp[1] - TB.oz) * TB.dz));
+      const nLeft = pads.filter((p) => leftSp.includes(p[3])).length, extra = Math.round(nLeft * 0.35), nBefore = pads.length;
+      if (leftSp.length && extra > 0) {
+        const pl0 = placePadIn(leftSp, 1.3), pl = (d) => { for (let k = 0; k < 10; k++) { const c = pl0(d); if (c) return c; } return null; }, eR = Math.round(extra * 0.3);
+        meshes.pads2 = instanced(padGeo(false), padMat, extra - eR, pl); meshes.pads2.renderOrder = 3;
+        meshes.padsR2 = instanced(padGeo(true), padMat, eR, pl); meshes.padsR2.renderOrder = 3;
+      }
+      world_lilyStat = { sp: spots.map((sp) => [+sp[0].toFixed(1), +sp[1].toFixed(1), +sp[2].toFixed(1), pads.filter((p) => p[3] === sp).length]), tb: [+TB.tx.toFixed(1), +TB.tz.toFixed(1), +TB.dx.toFixed(3), +TB.dz.toFixed(3), +TB.curl.toFixed(2), +TB.L.toFixed(1)], spots: spots.length, left: leftSp.length, nLeft, extra, total: pads.length, added: pads.length - nBefore, leftNow: pads.filter((p) => leftSp.includes(p[3])).length };
       // flowers: petals close at night (uOpen)
       const pos = [], col = [], sw = [], nor = [];
       for (let ring = 0; ring < 3; ring++) for (let k = 0; k < 8; k++) {
@@ -1545,9 +1581,9 @@ export function buildWorld(seed, Q) {
     meshes.rain = new THREE.LineSegments(g, rainMaterial()); meshes.rain.frustumCulled = false; meshes.rain.renderOrder = 5; group.add(meshes.rain);
   }
   {
-    // at most 10 over the island (5 on low), the rest spread along both banks; over the island they keep to cover
+    // Q.ffIsle over the island (10 / 15 / 20), the rest spread along both banks; over the island they keep to cover
     // (bushes, trees, reeds) and the water by the shore, the open meadow gets only a few
-    const n = Q.ff, nIsle = Math.min(10, Math.round(n / 3)), pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
+    const n = Q.ff, nIsle = Math.min(n, Q.ffIsle ?? Math.round(n / 3)), pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
     const nearCover = (x, z) => trunks.some((t) => (t[0] - x) ** 2 + (t[1] - z) ** 2 < 16) || reedPts.some((r) => (r.x - x) ** 2 + (r.z - z) ** 2 < 9);
     for (let i = 0; i < n; i++) {
       let p = null;
@@ -1580,7 +1616,7 @@ export function buildWorld(seed, Q) {
   }
   if (!spawn) spawn = [0, zc0];
 
-  return { cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
+  return { lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

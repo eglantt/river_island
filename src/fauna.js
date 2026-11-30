@@ -73,8 +73,52 @@ export function createFauna(world, Q, scene) {
   const bd = Array.from({ length: NBird }, (_, i) => ({ off: new V((R() - 0.5) * 26, (R() - 0.5) * 8, (R() - 0.5) * 26), ph: R() * 10, p: new V(), prev: new V() }));
 
   // ---------- fish ----------
-  const fish = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshLambertMaterial({ color: '#8a9298' }));
-  fish.scale.set(0.22, 0.06, 0.05); fish.visible = false; group.add(fish);
+  // a roach-sized fish (~36 cm): spindle body, dark back, silver flanks, white belly; forked tail, dorsal, pectoral,
+  // pelvic and anal fins; the rear of the body with the tail is a separate piece that beats side to side
+  const fish = new THREE.Group(), fishTail = new THREE.Group(); fish.visible = false; group.add(fish);
+  {
+    const L = 0.36, cut = 0.38; // body runs x = -L/2 (tail) .. +L/2 (snout); the tail piece is the rear `cut` share
+    const prof = (t) => { // t 0 = tail end .. 1 = snout: half height, half width, centre height
+      const hh = 0.006 + 0.05 * Math.pow(Math.sin(Math.PI * Math.min(1, t * 0.95 + 0.02)), 0.75) * (t < 0.2 ? 0.55 + 2.25 * t : 1);
+      return [hh, hh * 0.48, 0.004 * Math.sin(Math.PI * t)];
+    };
+    const cBack = new THREE.Color('#3b4a40'), cSide = new THREE.Color('#b9c2c4'), cBelly = new THREE.Color('#eef0ea'), cFin = new THREE.Color('#9a6a4a'), cTailC = new THREE.Color('#5a5f58');
+    const bodyPart = (t0, t1, xOff) => {
+      const NR = 10, NS = 12, pos = [], col = [], idx = [];
+      for (let i = 0; i <= NR; i++) {
+        const t = t0 + (t1 - t0) * i / NR, [hh, hw, cy] = prof(t), x = -L / 2 + t * L - xOff;
+        for (let j = 0; j <= NS; j++) {
+          const a = j / NS * Math.PI * 2, cy2 = Math.cos(a), sz = Math.sin(a);
+          pos.push(x, cy + cy2 * hh, sz * hw);
+          const c = cy2 > 0.35 ? cBack.clone().lerp(cSide, Math.max(0, (0.75 - cy2) / 0.4)) : cy2 > -0.5 ? cSide : cSide.clone().lerp(cBelly, Math.min(1, (-0.5 - cy2) / 0.3));
+          if (t > 0.86 && Math.abs(sz) > 0.4 && cy2 > 0.0 && cy2 < 0.5) c.lerp(new THREE.Color('#141414'), t > 0.885 && t < 0.905 ? 0.9 : 0); // the eye
+          col.push(c.r, c.g, c.b);
+        }
+      }
+      for (let i = 0; i < NR; i++) for (let j = 0; j < NS; j++) { const a = i * (NS + 1) + j, b = a + NS + 1; idx.push(a, a + 1, b, a + 1, b + 1, b); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeVertexNormals();
+      return g;
+    };
+    const finGeo = (pts, c) => { const pos = [], col = []; for (let i = 1; i < pts.length - 1; i++) for (const p of [pts[0], pts[i], pts[i + 1]]) { pos.push(...p); col.push(c.r, c.g, c.b); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.computeVertexNormals(); return g; };
+    const bodyM = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 60, specular: 0x777777 });
+    const finM = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const xc = -L / 2 + cut * L; // the joint
+    fish.add(new THREE.Mesh(bodyPart(cut - 0.02, 1, 0), bodyM));
+    fishTail.position.set(xc, 0, 0); fish.add(fishTail);
+    fishTail.add(new THREE.Mesh(bodyPart(0, cut, xc), bodyM));
+    const tx = -L / 2 - xc; // tail end in the tail piece's frame
+    fishTail.add(new THREE.Mesh(finGeo([[tx + 0.01, 0, 0], [tx - 0.035, 0.05, 0], [tx - 0.075, 0.07, 0], [tx - 0.045, 0.012, 0], [tx - 0.03, 0, 0], [tx - 0.045, -0.012, 0], [tx - 0.075, -0.065, 0], [tx - 0.035, -0.045, 0]], cTailC), finM));
+    const dx0 = -L / 2 + 0.5 * L, [hd] = prof(0.5);
+    fish.add(new THREE.Mesh(finGeo([[dx0 + 0.03, hd - 0.004, 0], [dx0 + 0.01, hd + 0.045, 0], [dx0 - 0.035, hd + 0.005, 0], [dx0 - 0.03, hd - 0.004, 0]], cTailC), finM)); // dorsal
+    const ax0 = -L / 2 + 0.3 * L, [ha] = prof(0.3);
+    fishTail.add(new THREE.Mesh(finGeo([[ax0 - xc + 0.02, -ha + 0.004, 0], [ax0 - xc - 0.005, -ha - 0.03, 0], [ax0 - xc - 0.03, -ha + 0.002, 0]], cFin), finM)); // anal
+    for (const sd of [-1, 1]) {
+      const px0 = -L / 2 + 0.78 * L, [hp, wp] = prof(0.78), qx = -L / 2 + 0.52 * L, [hq, wq] = prof(0.52);
+      fish.add(new THREE.Mesh(finGeo([[px0, -hp * 0.55, sd * wp * 0.8], [px0 - 0.045, -hp * 0.75, sd * (wp + 0.03)], [px0 - 0.035, -hp * 0.85, sd * wp * 0.6]], cFin), finM)); // pectoral
+      fish.add(new THREE.Mesh(finGeo([[qx, -hq * 0.85, sd * wq * 0.5], [qx - 0.04, -hq - 0.02, sd * (wq * 0.5 + 0.02)], [qx - 0.03, -hq * 0.95, sd * wq * 0.3]], cFin), finM)); // pelvic
+    }
+  }
   let fishT = 6 + R() * 8, jump = null;
 
   const tmpV = new V(), tmpW = new V();
@@ -193,6 +237,8 @@ export function createFauna(world, Q, scene) {
       else {
         fish.position.copy(jump.a).addScaledVector(jump.dir, u * 1.3); fish.position.y = 0.75 * 4 * u * (1 - u) - 0.08;
         fish.rotation.set(0, Math.atan2(-jump.dir.z, jump.dir.x), Math.cos(u * Math.PI) * 1.0);
+        // the tail beats hard as it leaves the water, slows in the air, and the body flexes a little on the way down
+        fishTail.rotation.y = Math.sin(jump.t * 0.85 * 6.283 * 5.5) * (0.5 * Math.exp(-u * 3.5) + 0.06) + (u > 0.6 ? (u - 0.6) * 0.4 : 0);
       }
     } else if (env.fish > 0 && (fishT -= dt * env.fish) <= 0 && cam) {
       fishT = 7 + R() * 16;
@@ -211,5 +257,5 @@ export function createFauna(world, Q, scene) {
     for (let i = 0; i < ND; i++) { if (df[i].s < 0.5) continue; const d = df[i].p.distanceTo(cam); if (d < best) { best = d; bp = df[i].p; } }
     return { d: best, p: bp };
   }
-  return { update, dispose, nearest };
+  return { update, dispose, nearest, fish, fishTail };
 }
