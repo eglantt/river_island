@@ -98,7 +98,10 @@ function foliageMats(Q) {
 export function buildWorld(seed, Q) {
   let Hmesh = null;
   let world_bake = () => {}, world_dispose = () => {};
-  let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  const bushList = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  // Each block of the world draws from its own random stream that depends only on the seed (never on the quality
+  // preset): a quality-dependent count in one block (leaves, grass blades...) must not shift what comes after it.
+  const stream = (k) => rng(((seed ^ Math.imul(0x9e3779b1, k + 1)) >>> 0) || 1), sec = (k) => { Rsrc = stream(k); };
   const meshes = {};
   // ---------- river & island shape ----------
   // river: straight calm reach at the island, then big bends up- and downstream (S-curve)
@@ -549,7 +552,13 @@ export function buildWorld(seed, Q) {
       nd.kids = []; nd.broken = true; c++;
     }
   }
+  // every tree grows from its own stream (seeded by its position): its shape does not depend on the quality, and its
+  // quality-dependent leaf count does not disturb the stream of whatever placed it
   function tree(x, z, kind, leanO, leafK = 1) {
+    const keep = Rsrc; Rsrc = stream(1000 + ((Math.round(x * 37) * 73856093) ^ (Math.round(z * 37) * 19349663)) % 100000);
+    try { treeBody(x, z, kind, leanO, leafK); } finally { Rsrc = keep; }
+  }
+  function treeBody(x, z, kind, leanO, leafK = 1) {
     const g0 = H(x, z), base = new V3(x, g0 - 0.3, z);
     const la = R() * Math.PI * 2, lt = kind === 'willow' ? 0.12 + R() * 0.12 : kind === 'dead' ? 0.1 + R() * 0.15 : 0.05 * R();
     const lean = leanO ? leanO.clone().normalize() : new V3(Math.sin(lt) * Math.cos(la), Math.cos(lt), Math.sin(lt) * Math.sin(la)).normalize();
@@ -699,20 +708,25 @@ export function buildWorld(seed, Q) {
     trunks.push([x, z, 0.6, 'snag', 3]);
   }
   {
-    const nT = 3 + Math.floor(R() * 3), kinds = ['willow', 'birch', 'oak', 'birch', 'willow'];
-    for (let i = 0; i < nT; i++) {
-      let s = null;
-      for (let t = 0; t < 40 && !s; t++) {
-        const c = randIsland(i === 0 ? 0.9 : 0.75);
-        if (c && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 7.5)) s = c;
+    // the island always has one willow, one birch, one oak and a dead tree; in the standard world they stand
+    // exactly where they stood on «High» in 0.0.50, in any other world their places come from the seed
+    sec(1);
+    const FIXED = seed === 20261124 ? [['willow', -1.19, -1.489], ['birch', 7.172, 4.224], ['oak', 0.159, -10.529], ['dead', -3.554, 10.256]] : null;
+    if (FIXED) for (const [k, x, z] of FIXED) tree(x, z, k);
+    else {
+      for (const kind of ['willow', 'birch', 'oak']) {
+        let s = null;
+        for (let t = 0; t < 60 && !s; t++) {
+          const c = randIsland(kind === 'willow' ? 0.9 : 0.75);
+          if (c && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 7.5)) s = c;
+        }
+        if (s) tree(s[0], s[1], kind);
       }
-      if (s) tree(s[0], s[1], kinds[i]);
-    }
-    { // a dead tree near the island shore
-      let s = null;
+      let s = null; // the dead tree near the island shore
       for (let t = 0; t < 200 && !s; t++) { const c = randIsland(0.9, 50); if (c && islandE(c[0], c[1]) > 0.62 && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 6)) s = c; }
       if (s) tree(s[0], s[1], 'dead');
     }
+    sec(2);
     { // a snag lying half in the water at the edge of the sand bar
       const [sx, sz] = sbC(), dz = -sbSide;
       let x = sx - sbL * 0.25, z = sz;
@@ -817,11 +831,14 @@ export function buildWorld(seed, Q) {
       L.forEach(([mm, c], i) => { im.setMatrixAt(i, mm); im.setColorAt(i, c); });
       im.userData.leaf = true; im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = true; im.receiveShadow = true; group.add(im);
     }
-    // bushes
+    // bushes (their places from their own stream, the cards of each bush from the bush's own stream)
+    sec(3);
     const nB = 9 + Math.floor(R() * 7);
     for (let i = 0; i < nB; i++) {
       const c = randIsland(0.9); if (!c) continue;
       const [x, z] = c, g0 = H(x, z), col = C(leafCols.bush[Math.floor(R() * 4)]), k = 3 + Math.floor(R() * 4), sz = 0.6 + R() * 0.6;
+      bushList.push([x, z, sz * 0.9]);
+      const keepB = Rsrc; Rsrc = stream(200 + i);
       const bc = new THREE.Vector3(x, g0 + sz * 0.55, z);
       const nb = Q.bushCards + k, nin = Math.round(nb * 0.4);
       for (let j = 0; j < nb; j++) {
@@ -830,7 +847,9 @@ export function buildWorld(seed, Q) {
         const [ax, ay] = cardAxes(R, size, out, 'out');
         bushCards.rad = sz * 0.9; bushCards.card(p, ax, ay, R() < 0.5 ? TILE.bush2 : TILE.bush, bc, tint(1), Math.max(0, p.y - size - g0) * 0.25, (p.y + size - g0) * 0.25, R() < 0.5);
       }
+      Rsrc = keepB;
     }
+    sec(4);
     // rocks along the shore
     const nR = 7 + Math.floor(R() * 6), cRock = C('#7b766c'), cMossR = C('#55703a');
     for (let i = 0; i < nR; i++) {
@@ -865,6 +884,7 @@ export function buildWorld(seed, Q) {
   }; }
   // boulders inside the island and scattered stones
   {
+    sec(5);
     const cB = C('#8a857c'), cB2 = C('#726c63'), cM = C('#5a7438');
     const boulder = (x, z, r) => {
       const g0 = H(x, z), cc = new THREE.Vector3(x, g0 - r * 0.22, z), base = R() < 0.5 ? cB : cB2;
@@ -900,6 +920,7 @@ export function buildWorld(seed, Q) {
     }
   }
   // driftwood on the sand bar and a fallen tree reaching into the river upstream
+  sec(6);
   {
     const cDw = C('#a59b8a'), cDw2 = C('#5d5246');
     const [sx, sz] = sbC();
@@ -982,6 +1003,7 @@ export function buildWorld(seed, Q) {
     trunkAcc.add(blobGeo(N, base.clone().add(new THREE.Vector3(-0.5, 0.3, fside * 0.6)), 0.9, 0.8, 1, 0.45), () => tmp.copy(cDw2).multiplyScalar(0.75), () => 0);
   }
   // fallen stones at the foot of the cliff
+  sec(7);
   {
     const cR = C('#7a7266');
     for (let k = 0; k < 16; k++) {
@@ -1002,7 +1024,14 @@ export function buildWorld(seed, Q) {
 
   // ---------- instanced helpers ----------
   const dummy = new THREE.Object3D();
+  let instK = 0;
   function instanced(geo, mat, count, place) {
+    // its own stream per instanced set: the first N instances are the same on every quality, a lower quality just
+    // stops earlier; and the count does not shift the stream of the code that follows
+    const keepI = Rsrc; Rsrc = stream(500 + instK++);
+    try { return instancedBody(geo, mat, count, place); } finally { Rsrc = keepI; }
+  }
+  function instancedBody(geo, mat, count, place) {
     const m = new THREE.InstancedMesh(geo, mat, count); let n = 0;
     for (let i = 0; i < count; i++) { const col = place(dummy); if (!col) continue; dummy.updateMatrix(); m.setMatrixAt(n, dummy.matrix); m.setColorAt(n, col); n++; }
     m.count = n; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true;
@@ -1107,6 +1136,7 @@ export function buildWorld(seed, Q) {
     });
   }
   // reeds along all shores (island + near banks)
+  sec(8);
   const spawn0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
   const reedPts = [], reedClusters = [];
   {
@@ -1182,7 +1212,9 @@ export function buildWorld(seed, Q) {
       g2.setAttribute('sway', new THREE.Float32BufferAttribute(sw, 1)); g2.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g2.setIndex(idx);
       if (walls.length) meshes.reedPan = instanced(g2, reedMat, Math.round(Q.reedWall * 0.25), placeWall);
     }
+    let reedCall = 0;
     meshes.reeds = instanced(g, reedMat, Q.reeds, (d) => {
+      reedCall++;
       for (let t = 0; t < 30; t++) {
         let x, z;
         if (reedClusters.length && R() < 0.7) {
@@ -1198,13 +1230,15 @@ export function buildWorld(seed, Q) {
         const h = H(x, z); if (h > 0.25 || h < -0.45 || onBar(x, z, 2.7)) continue;
         const clump = N.n2(x * 0.3, z * 0.3); if (clump < -0.15) continue;
         d.position.set(x, h - 0.05, z); d.rotation.set(0, R() * 6.28, 0); d.scale.set(1 + R(), 1.0 + R() * 1.1, 1);
-        if (reedPts.length < 120 && R() < 0.2) reedPts.push(new THREE.Vector3(x, Math.max(h, 0) + 0.6, z));
+        // reed points (duck roosts, snake shelters, firefly cover) only from the first 1700 stems, the count on «Low»: the same on every quality
+        if (R() < 0.2 && reedCall <= 1700 && reedPts.length < 120) reedPts.push(new THREE.Vector3(x, Math.max(h, 0) + 0.6, z));
         return white;
       }
       return null;
     });
   }
   // underwater weed on the shallow bed, swaying with the current
+  sec(9);
   {
     const g = bladeGeo(0.15, 5, C('#7c9a34'), C('#2c4216'), 0.35);
     meshes.algae = instanced(g, patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'algae', 0.9, { NOFLIP: '' }), Q.algae, (d) => {
@@ -1223,6 +1257,7 @@ export function buildWorld(seed, Q) {
     });
   }
   // bushes along both banks
+  sec(10);
   {
     const bush = (n) => {
       const acc = new CardAcc(), bc = new THREE.Vector3(0, 0.6, 0), nin = Math.round(n * 0.4);
@@ -1256,6 +1291,7 @@ export function buildWorld(seed, Q) {
     }
   }
   // bank forest (instanced conifers + broadleaves; foliage cards; simpler geometry far away)
+  sec(11);
   {
     const trunkC = C('#4a3a2a'), V3 = THREE.Vector3;
     const decT = new Acc();
@@ -1477,6 +1513,7 @@ export function buildWorld(seed, Q) {
   }
 
   // ---------- water lilies in the calm water below the sand bar ----------
+  sec(12);
   {
     const [sx, sz] = sbC(), spots = [];
     for (let t = 0; t < 400 && spots.length < 3; t++) { // calm water a few metres off the downstream end of the island
@@ -1565,6 +1602,7 @@ export function buildWorld(seed, Q) {
   }
 
   // ---------- sky, mist, rain, fireflies, dust ----------
+  sec(13);
   const sky = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), skyMaterial());
   sky.renderOrder = -10; sky.material.depthTest = false; sky.frustumCulled = false; group.add(sky);
   {
@@ -1583,6 +1621,7 @@ export function buildWorld(seed, Q) {
   {
     // Q.ffIsle over the island (10 / 15 / 20), the rest spread along both banks; over the island they keep to cover
     // (bushes, trees, reeds) and the water by the shore, the open meadow gets only a few
+    sec(14);
     const n = Q.ff, nIsle = Math.min(n, Q.ffIsle ?? Math.round(n / 3)), pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
     const nearCover = (x, z) => trunks.some((t) => (t[0] - x) ** 2 + (t[1] - z) ** 2 < 16) || reedPts.some((r) => (r.x - x) ** 2 + (r.z - z) ** 2 < 9);
     for (let i = 0; i < n; i++) {
@@ -1602,6 +1641,7 @@ export function buildWorld(seed, Q) {
     meshes.ff = new THREE.Points(g, pointsMaterial('ff')); meshes.ff.frustumCulled = false; meshes.ff.renderOrder = 6; group.add(meshes.ff);
   }
   {
+    sec(15);
     const n = Q.dust, pos = new Float32Array(n * 3), seeds = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) seeds.set([R(), R(), R(), R()], i * 4);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('seed', new THREE.BufferAttribute(seeds, 4));
@@ -1616,7 +1656,7 @@ export function buildWorld(seed, Q) {
   }
   if (!spawn) spawn = [0, zc0];
 
-  return { lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
+  return { bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

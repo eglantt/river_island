@@ -9,20 +9,26 @@ const C = (h) => new THREE.Color(h);
 export function createCamp(world, Q, scene, coarse) {
   const R = rng(4242), { H, N, islandE, trunks } = world, tmp = new THREE.Color();
   // ---- pick a flat open spot on the island ----
-  let best = null;
+  const obst = trunks.concat(world.bushList || [], world.rockList || []);
+  let best = null, fb = null; // fb: the roomiest flat spot, if no spot meets every margin
   for (let t = 0; t < 900; t++) {
     const x = (R() * 2 - 1) * world.irx * 0.9, z = world.zc0 + (R() * 2 - 1) * world.irz * 0.9;
     if (islandE(x, z) > 0.62) continue;
     const h = H(x, z); if (h < 0.5) continue;
     let flat = 0; for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [1.5, 1.5], [-1.5, -1.5]]) flat += Math.abs(H(x + dx, z + dz) - h);
     if (flat > 1.05) continue; // no more than ~5 degrees of slope
-    const clear = Math.min(...trunks.map(([tx, tz, r]) => Math.hypot(tx - x, tz - z) - r));
+    // clear of trees, stumps and logs (2.8 m), bushes (2.2 m) and every stone, small ones included (1.7 m: none under
+    // the floor or the guy lines' pegs); the margins are measured from the edge of the obstacle
+    const dist = (l) => Math.min(1e9, ...l.map(([tx, tz, r]) => Math.hypot(tx - x, tz - z) - r));
+    const dT = dist(trunks), dB = dist(world.bushList || []), dR = dist(world.rockList || []);
+    const clear = Math.min(dT - 2.8, dB - 2.2, dR - 1.7) + 3.2;
     const sp = Math.hypot(world.spawn[0] - x, world.spawn[1] - z);
+    if (!fb || clear > fb.c) fb = { x, z, c: clear };
     if (clear < 3.2 || sp < 3.5) continue;
     const score = -flat * 4 + Math.min(clear, 6) * 0.3 - Math.abs(sp - 9) * 0.05;
     if (!best || score > best.s) best = { x, z, s: score };
   }
-  if (!best) best = { x: world.spawn[0] - 4, z: world.spawn[1] };
+  if (!best) best = fb || { x: world.spawn[0] - 4, z: world.spawn[1] };
   // tent door faces direction fa; the fire is ~4 m in front of it and ~1.2 m off the tent axis
   const FD = 4.0, FO = 1.2 * (R() < 0.5 ? -1 : 1);
   const firePos = (a) => [best.x + Math.cos(a) * FD - Math.sin(a) * FO, best.z + Math.sin(a) * FD + Math.cos(a) * FO];
@@ -30,7 +36,7 @@ export function createCamp(world, Q, scene, coarse) {
   for (let k = 0; k < 16; k++) {
     const a = k / 16 * Math.PI * 2, [fx, fz] = firePos(a);
     if (islandE(fx, fz) > 0.8) continue;
-    const s = Math.min(...trunks.map(([tx, tz, r]) => Math.hypot(tx - fx, tz - fz) - r)) - Math.abs(H(fx, fz) - H(best.x, best.z)) * 3;
+    const s = Math.min(...obst.map(([tx, tz, r]) => Math.hypot(tx - fx, tz - fz) - r)) - Math.abs(H(fx, fz) - H(best.x, best.z)) * 3;
     if (s > fs) { fs = s; fa = a; }
   }
   const tentP = new THREE.Vector3(best.x, H(best.x, best.z), best.z);
