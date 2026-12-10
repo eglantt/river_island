@@ -16,35 +16,75 @@ const col = (h) => new THREE.Color(h);
 // ------------------------------------------------------------------ wing in its own plane
 // u — outward along the span, v — forward; angles from +u towards +v.
 const OPEN = [8, -4, -14], FOLD = [-64, 70, -100];
+// anchors of the feathers along the bones (fractions) — the same in every pose
+const aP = (k) => 0.10 + 0.88 * Math.pow(k, 0.85), aS = (k) => 0.06 + 0.9 * k, aT = (k) => 0.08 + 0.8 * k;
+const ang2 = (p, q) => Math.atan2(q[1] - p[1], q[0] - p[0]) / D2R;
+
+// The open wing is fitted to a planform (from photos): leading and trailing edge in cm, wing plane coords.
+// Every feather gets the length and the angle (relative to its bone) that put its tip on that outline.
+const FIT = new Map();
+function fitWing(sp) {
+  if (FIT.has(sp)) return FIT.get(sp);
+  const W = sp.wing, O = W.outline;
+  const S = [0, 0], E = add(S, v2(OPEN[0], W.hum)), Wr = add(E, v2(OPEN[1], W.uln)), T = add(Wr, v2(OPEN[2], W.hand));
+  const uW = Wr[0], R = O.R;
+  const LE = (u) => (u <= uW ? lerp(O.le0, O.leW, u / uW) : O.leW - (u - uW) * Math.tan(O.sweep * D2R));
+  const tipV = LE(R);
+  const TE = (u) => (u <= uW ? lerp(O.le0 - O.c0, O.leW - O.cW, u / uW) : lerp(O.leW - O.cW, tipV, Math.pow((u - uW) / (R - uW), O.exp)));
+  const out = { P: [], S: [], T: [], LE, TE, R };
+  const n = W.prim.length;
+  for (let i = 0; i < n; i++) {
+    const k = i / (n - 1), a = lp(Wr, T, aP(k));
+    let tip;
+    if (i === n - 1) { const u = R - O.p10; tip = [u, LE(u) - 0.4]; }            // outermost: along the leading edge
+    else { const u = lerp(uW + O.p1, R, Math.pow(i / (n - 2), O.pexp)); tip = [u, TE(u)]; }
+    out.P.push({ L: Math.hypot(tip[0] - a[0], tip[1] - a[1]) + 0.3, rel: ang2(a, tip) - OPEN[2] });
+  }
+  for (let j = 0; j < W.ns; j++) {
+    const k = j / (W.ns - 1), a = lp(Wr, E, aS(k)), u = a[0] + 0.6, tip = [u, TE(u)];
+    out.S.push({ L: Math.hypot(tip[0] - a[0], tip[1] - a[1]) + 0.3, rel: ang2(a, tip) - OPEN[1] });
+  }
+  for (let j = 0; j < W.nt; j++) {
+    const k = j / Math.max(1, W.nt - 1), a = lp(E, S, aT(k)), u = Math.max(0.5, a[0] - 0.5), tip = [u, TE(u)];
+    out.T.push({ L: Math.hypot(tip[0] - a[0], tip[1] - a[1]) + 0.3, rel: ang2(a, tip) - OPEN[0] });
+  }
+  // leading edge ahead of the skin line shoulder–wrist (arm) and of the hand bone, in the open wing
+  out.leArm = (k) => { const p = lp(Wr, S, k); return Math.max(0.3, LE(p[0]) - p[1]); };
+  out.leHand = (k) => { const p = lp(Wr, T, aP(k)); return Math.max(0.5, LE(p[0]) - p[1]); };
+  FIT.set(sp, out);
+  return out;
+}
+
 export function wingPlane(sp, f, glide = 0, spread = 1) {
-  const W = sp.wing;
+  const W = sp.wing, F = fitWing(sp);
   const s = 0.5 * f + 0.5 * sm(0, 1, f), s3 = 0.5 * Math.max(0, (f - 0.05) / 0.95) + 0.5 * sm(0.08, 1, f);
   const o1 = OPEN[0], o2 = OPEN[1] - 4 * glide, o3 = OPEN[2] - 22 * glide;
   const t1 = lerp(o1, FOLD[0], s), t2 = lerp(o2, FOLD[1], s), t3 = lerp(o3, FOLD[2], s3);
   const S = [0, 0], E = add(S, v2(t1, W.hum)), Wr = add(E, v2(t2, W.uln)), T = add(Wr, v2(t3, W.hand));
   const fs = [];
-  const P = W.prim, n = P.length;
+  const n = W.prim.length;
   for (let i = n - 1; i >= 0; i--) {          // bottom to top: distal feathers lie under proximal ones
-    const k = i / (n - 1);
-    fs.push({ part: 'P', i, k, a: lp(Wr, T, 0.10 + 0.88 * Math.pow(k, 0.85)), ang: lerp(o3 - lerp(80, 3, k) * spread, -92 + 1.2 * k, s3), L: P[i], w: W.pw });
+    const k = i / (n - 1), q = F.P[i];
+    fs.push({ part: 'P', i, k, a: lp(Wr, T, aP(k)), ang: lerp(o3 + q.rel * spread, -92 + 1.2 * k, s3), L: q.L, w: W.pw });
   }
   for (let j = 0; j < W.ns; j++) {             // wrist to elbow
-    const k = j / (W.ns - 1);
-    fs.push({ part: 'S', i: j, k, a: lp(Wr, E, 0.06 + 0.9 * k), ang: lerp(o2 - 92 - 6 * k * spread, -91 + k, s), L: W.sl * (1 - 0.06 * k), w: W.sw });
+    const k = j / (W.ns - 1), q = F.S[j];
+    fs.push({ part: 'S', i: j, k, a: lp(Wr, E, aS(k)), ang: lerp(o2 + q.rel, -91 + k, s), L: q.L, w: W.sw });
   }
   for (let j = 0; j < W.nt; j++) {
-    const k = j / Math.max(1, W.nt - 1);
-    fs.push({ part: 'T', i: j, k, a: lp(E, S, 0.08 + 0.55 * k), ang: lerp(-104 - 8 * k, -92 - 2 * k, s), L: W.tl * (1 - 0.25 * k), w: W.tw });
+    const k = j / Math.max(1, W.nt - 1), q = F.T[j];
+    fs.push({ part: 'T', i: j, k, a: lp(E, S, aT(k)), ang: lerp(o1 + q.rel, -92 - 2 * k, s), L: q.L, w: W.tw });
   }
   // coverts: a strip from the leading edge (hand, then shoulder–wrist skin) to a line over the feather bases
   const cov = [];
-  const fwd = v2(t3 + 90, 0.7);
-  for (const q of fs) if (q.part === 'P') cov.push([add(q.a, fwd), add(q.a, v2(q.ang, W.cp * (0.6 + 0.4 * q.k)))]);
-  for (const q of fs) if (q.part === 'S') cov.push([lp(Wr, S, q.k * 0.72), add(q.a, v2(q.ang, W.cs))]);
-  for (const q of fs) if (q.part === 'T') cov.push([lp(Wr, S, 0.72 + 0.26 * q.k), add(q.a, v2(q.ang, W.cs * 0.8))]);
+  const open = 1 - s, armN = ang2(Wr, S) - 90;   // forward normal of the skin line wrist→shoulder
+  for (const q of fs) if (q.part === 'P') cov.push([add(q.a, v2(t3 + 90, lerp(0.6, F.leHand(q.k), open))), add(q.a, v2(q.ang, W.cp * (0.6 + 0.4 * q.k)))]);
+  for (const q of fs) if (q.part === 'S') { const k = q.k * 0.72; cov.push([add(lp(Wr, S, k), v2(armN, lerp(0.3, F.leArm(k), open))), add(q.a, v2(q.ang, W.cs))]); }
+  for (const q of fs) if (q.part === 'T') { const k = 0.72 + 0.26 * q.k; cov.push([add(lp(Wr, S, k), v2(armN, lerp(0.3, F.leArm(k), open))), add(q.a, v2(q.ang, W.cs * 0.8))]); }
   const alula = { part: 'A', i: 0, k: 0, a: Wr, ang: t3 + 12 + 20 * s3, L: W.hand * 0.55, w: W.pw * 0.6 };
-  return { S, E, Wr, T, fs, cov, alula };
+  return { S, E, Wr, T, fs, cov, alula, nP: n };
 }
+export function wingOutline(sp) { return fitWing(sp); }
 
 // ------------------------------------------------------------------ feather cards
 const PROF_P = [[0, 0.16], [0.15, 0.4], [0.4, 0.5], [0.75, 0.44], [0.92, 0.3], [0.99, 0.12], [1, 0]];
@@ -152,10 +192,11 @@ function smoothClosed(P) {
 }
 function hash(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
 
-function torsoGeometry(sp, kind) {
+// torso outline from the side profile: cross-sections are ellipses (centre, half-height, half-width)
+function torsoShape(sp) {
+  if (sp._shape) return sp._shape;
   const P = smoothClosed(sp.torso);
   const xs = P.map((p) => p[0]), x0 = Math.min(...xs), x1 = Math.max(...xs);
-  const NX = 40, NR = 24;
   const slice = (x) => {
     let lo = 1e9, hi = -1e9;
     for (let i = 0; i < P.length; i++) {
@@ -168,23 +209,35 @@ function torsoGeometry(sp, kind) {
     return lo > hi ? [0, 0] : [lo, hi];
   };
   let hmax = 0;
-  for (let i = 0; i <= NX; i++) { const [lo, hi] = slice(lerp(x0, x1, i / NX)); hmax = Math.max(hmax, hi - lo); }
+  for (let i = 0; i <= 80; i++) { const [lo, hi] = slice(lerp(x0, x1, i / 80)); hmax = Math.max(hmax, hi - lo); }
+  const section = (x) => {
+    if (x <= x0 || x >= x1) return null;
+    const [lo, hi] = slice(x);
+    return [(lo + hi) / 2, (hi - lo) / 2, sp.W / 2 * Math.pow(Math.max(0, (hi - lo) / hmax), 1.1)];
+  };
+  sp._shape = { x0, x1, section };
+  return sp._shape;
+}
+
+function torsoGeometry(sp, kind) {
+  const { x0, x1, section } = torsoShape(sp);
+  const NX = 40, NR = 24;
   const pal = palette(kind);
   const pos = [], colr = [], idx = [];
   const c = new THREE.Color();
   for (let i = 0; i <= NX; i++) {
     const t = i / NX, x = lerp(x0 + 0.05, x1 - 0.05, 0.5 - 0.5 * Math.cos(t * Math.PI));
-    const [lo, hi] = slice(x);
-    const mid = (lo + hi) / 2, cap = (i === 0 || i === NX) ? 0 : 1, ry = (hi - lo) / 2 * cap;
-    const rz = sp.W / 2 * Math.pow(Math.max(0, (hi - lo) / hmax), 0.75) * cap;
+    const sc = section(x) || [0, 0, 0], cap = (i === 0 || i === NX) ? 0 : 1;
+    const mid = sc[0], ry = sc[1] * cap, rz = sc[2] * cap;
     for (let j = 0; j < NR; j++) {
-      const th = j / NR * Math.PI * 2;
-      const y = mid + ry * Math.sin(th), z = rz * Math.cos(th);
+      const th = j / NR * Math.PI * 2, sn = Math.sin(th);
+      const y = mid + ry * (sn > 0 ? Math.pow(sn, 0.8) : sn);   // flatter back
+      const z = rz * Math.cos(th);
       pos.push(x, y, z);
       c.set(pal.body);
       if (kind === 'drake') {
         if (y < mid - ry * 0.35) c.set(pal.belly);
-        if (((x - 13) / 7.5) ** 2 + (y / 9.5) ** 2 < 1) c.set(pal.breast);
+        if (((x - 15.5) / 6.5) ** 2 + ((y - 1) / 9.5) ** 2 < 1) c.set(pal.breast);
         if (x < -11.8) c.set(pal.rear); else if (x < -11.0) c.set(0xf0eee8);
         if (y > mid + ry * 0.6 && x > -11) c.set(pal.back);
       } else if (kind === 'hen') {
@@ -213,7 +266,11 @@ function headGeometry(sp, kind) {
   const g = new THREE.SphereGeometry(1, 20, 14);
   const p = g.attributes.position, pal = palette(kind), c = new THREE.Color(), cs = [];
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i) * sp.headA, y = p.getY(i) * sp.headB, z = p.getZ(i) * sp.headW;
+    let x = p.getX(i) * sp.headA, y = p.getY(i) * sp.headB, z = p.getZ(i) * sp.headW;
+    if (sp.name === 'duck') {
+      if (y > 0) y *= 0.8 * (1 - 0.22 * Math.max(0, x / sp.headA));
+      x *= 1.08;
+    }
     p.setXYZ(i, x, y, z);
     c.set(pal.head);
     if (kind === 'hen') {
@@ -250,7 +307,7 @@ function billGeometry(sp, kind) {
   }
   for (let i = 0; i < NT; i++) for (let j = 0; j < NR; j++) {
     const a = i * NR + j, b = i * NR + (j + 1) % NR;
-    idx.push(a, b, a + NR, b, b + NR, a + NR);
+    idx.push(a, a + NR, b, b, a + NR, b + NR);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -306,7 +363,7 @@ export function createBird(kind) {
   const NRING = 16, NSEG = 14;
   const neckPos = new Float32Array(NRING * NSEG * 3), neckCol = new Float32Array(NRING * NSEG * 3), nIdx = [];
   for (let i = 0; i < NRING - 1; i++) for (let j = 0; j < NSEG; j++) {
-    const a = i * NSEG + j, b = i * NSEG + (j + 1) % NSEG; nIdx.push(a, a + NSEG, b, b, a + NSEG, b + NSEG);
+    const a = i * NSEG + j, b = i * NSEG + (j + 1) % NSEG; nIdx.push(a, b, a + NSEG, b, b + NSEG, a + NSEG);
   }
   const neckG = new THREE.BufferGeometry();
   neckG.setAttribute('position', new THREE.BufferAttribute(neckPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -374,11 +431,6 @@ export function createBird(kind) {
   }
   torsoG.add(tail.build(cardMat));
   // drake curls
-  let curls = null;
-  if (kind === 'drake') {
-    curls = new THREE.Mesh(new THREE.TorusGeometry(0.8, 0.22, 6, 12, Math.PI * 1.4), new THREE.MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.6 }));
-    curls.position.set(sp.tailB[0] - 2.2, sp.tailB[1] + 2.4, 0); curls.rotation.z = 0.6; torsoG.add(curls);
-  }
   // skeleton overlay
   const skelPos = new Float32Array(64 * 2 * 3), jointPos = new Float32Array(64 * 3);
   const skG = new THREE.BufferGeometry(); skG.setAttribute('position', new THREE.BufferAttribute(skelPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -407,7 +459,7 @@ export function createBird(kind) {
     cd.rows.forEach((r, i) => {
       const t = r[0], ww = w * profW(prof, t);
       for (let s = 0; s < 2; s++) {
-        const k = s === 0 ? ww : -ww * 0.8, v = (cd.v0 + i * 2 + s) * 3;
+        const k = s === 0 ? ww * 0.5 : -ww * 1.15, v = (cd.v0 + i * 2 + s) * 3;
         P[v] = A[0] + d[0] * L * t + n[0] * k + nrm[0] * lift;
         P[v + 1] = A[1] + d[1] * L * t + n[1] * k + nrm[1] * lift;
         P[v + 2] = A[2] + d[2] * L * t + n[2] * k + nrm[2] * lift;
@@ -426,7 +478,7 @@ export function createBird(kind) {
     });
   }
 
-  const LAYER = 0.07;
+  const LAYER = 0.035;
   function poseWing(W, wpar, sh3) {
     const left = W.left, B = W.B;
     const wp = wingPlane(sp, wpar.fold, wpar.glide || 0, wpar.spread == null ? 1 : wpar.spread);
@@ -435,16 +487,24 @@ export function createBird(kind) {
     const e = tmpM.elements;
     const mz_ = left ? -1 : 1;
     const xf = (u, v, h) => [sh3[0] + e[0] * v + e[4] * h + e[8] * u, sh3[1] + e[1] * v + e[5] * h + e[9] * u, mz_ * (e[2] * v + e[6] * h + e[10] * u) + sh3[2]];
-    const xd = (u, v) => [e[0] * v + e[8] * u, e[1] * v + e[9] * u, mz_ * (e[2] * v + e[10] * u)];
-    const nrm = [e[4], e[5], mz_ * e[6]];
+    const xd = (u, v, h = 0) => [e[0] * v + e[4] * h + e[8] * u, e[1] * v + e[5] * h + e[9] * u, mz_ * (e[2] * v + e[6] * h + e[10] * u)];
+    // the hand bends out of the wing plane at the wrist (down = +dip): hinge along v through the wrist
+    const dip = (wpar.dip || 0) * (1 - sm(0, 0.5, wpar.fold)) * D2R, cd = Math.cos(dip), sd = Math.sin(dip);
+    const hp = (u, v) => { const du = u - wp.Wr[0]; return [wp.Wr[0] + du * cd, v, -du * sd]; };
+    const hd = (u, v) => [u * cd, v, -u * sd];
+    const nrm = xd(0, 0, 1), nrmH = xd(sd, 0, cd);
+    const card = (k, a, ang, L, w, prof, hand, lift) => {
+      const d = [Math.cos(ang * D2R), Math.sin(ang * D2R)], n = [-d[1], d[0]];
+      if (hand) { const A = hp(a[0], a[1]); writeCard(B, B.cards[k], xf(A[0], A[1], A[2]), xd(...hd(d[0], d[1])), xd(...hd(n[0], n[1])), nrmH, L, w, prof, lift); }
+      else writeCard(B, B.cards[k], xf(a[0], a[1], 0), xd(d[0], d[1]), xd(n[0], n[1]), nrm, L, w, prof, lift);
+    };
     let layer = 0;
-    wp.fs.forEach((q, k) => {
-      const d = [Math.cos(q.ang * D2R), Math.sin(q.ang * D2R)], n = [-d[1], d[0]];
-      writeCard(B, B.cards[k], xf(q.a[0], q.a[1], 0), xd(d[0], d[1]), xd(n[0], n[1]), nrm, q.L, q.w, q.part === 'P' ? PROF_P : PROF_S, (layer++) * LAYER);
-    });
-    const al = wp.alula, da = [Math.cos(al.ang * D2R), Math.sin(al.ang * D2R)];
-    writeCard(B, B.cards[wp.fs.length], xf(al.a[0], al.a[1], 0), xd(da[0], da[1]), xd(-da[1], da[0]), nrm, al.L, al.w, PROF_P, (layer + 1) * LAYER);
-    writeStrip(B, B.cov, wp.cov.map(([a, b]) => [xf(a[0], a[1], 0), xf(b[0], b[1], 0)]), nrm, (layer + 2) * LAYER);
+    wp.fs.forEach((q, k) => card(k, q.a, q.ang, q.L, q.w, q.part === 'P' ? PROF_P : PROF_S, q.part === 'P', (layer++) * LAYER));
+    const al = wp.alula;
+    card(wp.fs.length, al.a, al.ang, al.L, al.w, PROF_P, true, (layer + 1) * LAYER);
+    const P3 = (p, hand) => { if (!hand) return xf(p[0], p[1], 0); const A = hp(p[0], p[1]); return xf(A[0], A[1], A[2]); };
+    const nm = [(nrm[0] + nrmH[0]) / 2, (nrm[1] + nrmH[1]) / 2, (nrm[2] + nrmH[2]) / 2];
+    writeStrip(B, B.cov, wp.cov.map(([a, b], i) => [P3(a, i < wp.nP), P3(b, i < wp.nP)]), nm, (layer + 2) * LAYER);
     if (B.band) {
       const ss = wp.fs.filter((q) => q.part === 'S');
       writeStrip(B, B.band, ss.map((q) => {
@@ -452,18 +512,40 @@ export function createBird(kind) {
         return [xf(p0[0], p0[1], 0), xf(p1[0], p1[1], 0)];
       }), nrm, (layer + 3) * LAYER);
     }
-    return { S: xf(wp.S[0], wp.S[1], 0), E: xf(wp.E[0], wp.E[1], 0), Wr: xf(wp.Wr[0], wp.Wr[1], 0), T: xf(wp.T[0], wp.T[1], 0) };
+    const Tq = hp(wp.T[0], wp.T[1]);
+    return { S: xf(wp.S[0], wp.S[1], 0), E: xf(wp.E[0], wp.E[1], 0), Wr: xf(wp.Wr[0], wp.Wr[1], 0), T: xf(Tq[0], Tq[1], Tq[2]), nrm };
+  }
+
+  // Folded wing against the body: the pack is pushed out, point by point, to the body surface plus a small
+  // gap wherever it would go into the body; layers keep their order because the whole stack moves together.
+  const GAP = 0.45, shp = torsoShape(sp);
+  function wrapOnBody(B, sh3, nrm, k, ky = 1, kz = 1) {
+    if (k <= 0 || Math.abs(nrm[2]) < 0.3) return;
+    const P = B.pos, sg = Math.sign(sh3[2]) || 1;
+    for (let v = 0; v < P.length; v += 3) {
+      const x = P[v], y = P[v + 1], sc = shp.section(x);
+      if (!sc) continue;
+      const dy = (y - sc[0] * ky) / (sc[1] * ky);
+      if (Math.abs(dy) >= 1) continue;
+      const zs = sc[2] * kz * Math.sqrt(1 - dy * dy);
+      const zp = sh3[2] - (nrm[0] * (x - sh3[0]) + nrm[1] * (y - sh3[1])) / nrm[2];   // the pack's own plane here
+      const push = zs + GAP - Math.abs(zp);
+      if (push > 0) P[v + 2] += sg * push * k;
+    }
   }
 
   const skelSeg = [], skelJ = [];
   function setPose(p) {
     const pitch = p.pitch;
     torsoG.position.set(p.pos[0], p.pos[1], 0); torsoG.rotation.z = pitch * D2R;
+    root.rotation.x = (p.roll || 0) * D2R;   // body lean to one side, about the ground point under the bird
     const tf = (q) => { const r = rot(q, pitch); return [p.pos[0] + r[0], p.pos[1] + r[1]]; };
     // ---- neck chain and head (root-local)
-    const N0 = tf(sp.neck0);
+    const nl = p.neckLow || 0, sl = 1 - 0.1 * (p.sleek || 0) + 0.1 * (p.fluff || 0), slz = 1 - 0.12 * (p.sleek || 0) + 0.08 * (p.fluff || 0);
+    const N0 = tf([lerp(sp.neck0[0], sp.neck0f[0], nl), lerp(sp.neck0[1], sp.neck0f[1], nl) * (nl ? 1 : 1)]);
+    torso.scale.set(1, sl, slz);
     const chain = [N0];
-    sp.neckL.forEach((L, i) => chain.push(add(chain[chain.length - 1], v2(p.neck[i], L))));
+    sp.neckL.forEach((L, i) => chain.push(add(chain[chain.length - 1], v2(p.neck[i], L * (p.neckScale || 1)))));
     const ha = p.head;
     let HC = add(chain[3], v2(ha, sp.headA * 0.45)); HC = add(HC, v2(ha + 90, sp.headB * 0.15));
     head.position.set(HC[0], HC[1], 0); head.rotation.z = ha * D2R;
@@ -471,7 +553,7 @@ export function createBird(kind) {
     // tube: Catmull-Rom through [back-extended start, chain..., head centre]
     const back = add(N0, v2(p.neck[0] + 180, 2.5));
     const pts = [back, ...chain, HC];
-    const radii = [sp.neckW[0] * 0.55, sp.neckW[0] / 2, sp.neckW[1] / 2, sp.neckW[2] / 2, sp.neckW[2] / 2 * 0.95, sp.headB * 0.8];
+    const radii = [sp.neckW[0] * 0.62, sp.neckW[0] / 2, sp.neckW[1] / 2, sp.neckW[2] / 2, sp.neckW[2] / 2 * 0.95, sp.headB * 0.78].map((v) => v * sl);
     const segN = pts.length - 1;
     for (let i = 0; i < NRING; i++) {
       const u = i / (NRING - 1) * segN, si = Math.min(segN - 1, Math.floor(u)), t = u - si;
@@ -512,9 +594,12 @@ export function createBird(kind) {
     const wingOut = [];
     for (const W of wings) {
       const wpar = (W.left && p.far) ? Object.assign({}, p.wing, p.far) : p.wing;
-      const tuck = sm(20, sp.tuck.elev, wpar.elev);
-      const z = sp.W * lerp(0.36, sp.tuck.z, tuck) * (W.left ? -1 : 1);
-      wingOut.push(poseWing(W, wpar, [sh[0], sh[1], z]));
+      const tuck = sm(20, sp.tuck.elev, wpar.elev) * sm(0.6, 1, wpar.fold);
+      const z = sp.W * lerp(0.30, sp.tuck.z, tuck) * (W.left ? -1 : 1);
+      const sh3 = [sh[0], sh[1] * sl - 1.6 * tuck, z * slz];
+      const wo = poseWing(W, wpar, sh3);
+      wrapOnBody(W.B, sh3, wo.nrm, tuck, sl, slz);
+      wingOut.push(wo);   // the folded pack sits a little lower, below the back line
     }
     // ---- legs
     const hip = tf(sp.hip), K = tf(sp.knee);
@@ -524,15 +609,16 @@ export function createBird(kind) {
       if (!F) { F = tf([sp.knee[0] - 3, sp.knee[1] - 1]); toe = pitch - 170; }
       const [A, Fr] = legIK(K, F, sp.tib, sp.tar);
       const z = sp.legZ * (li === 0 ? 1 : -1);
+      const fz = p.fz ? p.fz[li] : z, za = lerp(z, fz, 0.6);
       const L = legs[li];
       const bare = sp.name === 'gull' ? 0.62 : 0.85;
-      const M = lp(K, A, bare);
-      placeCyl(L.thigh, [K[0], K[1], z], [M[0], M[1], z], sp.legw * 0.95);
-      placeCyl(L.shin, [M[0], M[1], z], [A[0], A[1], z], sp.legw * 0.55);
-      placeCyl(L.tars, [A[0], A[1], z], [Fr[0], Fr[1], z], sp.legw * 0.45, sp.legw * 0.35);
-      L.ank.position.set(A[0], A[1], z); L.ank.scale.setScalar(sp.legw * 0.55);
-      L.foot.position.set(Fr[0], Fr[1], z); L.foot.rotation.set(0, 0, toe * D2R);
-      legOut.push({ K, A, F: Fr, toe, z });
+      const M = lp(K, A, bare), zm = lerp(z, za, bare);
+      placeCyl(L.thigh, [K[0], K[1], z], [M[0], M[1], zm], sp.legw * 0.95);
+      placeCyl(L.shin, [M[0], M[1], zm], [A[0], A[1], za], sp.legw * 0.55);
+      placeCyl(L.tars, [A[0], A[1], za], [Fr[0], Fr[1], fz], sp.legw * 0.45, sp.legw * 0.35);
+      L.ank.position.set(A[0], A[1], za); L.ank.scale.setScalar(sp.legw * 0.55);
+      L.foot.position.set(Fr[0], Fr[1], fz); L.foot.rotation.set(0, 0, toe * D2R);
+      legOut.push({ K, A, F: Fr, toe, z, za, fz });
     });
     // ---- skeleton overlay (root-local)
     skelSeg.length = 0; skelJ.length = 0;
@@ -543,7 +629,7 @@ export function createBird(kind) {
     skelJ.push(...spine.slice(1));
     for (const lg of legOut) {
       const z = lg.z, tt = add(lg.F, v2(lg.toe, sp.toe));
-      const ch = [P3(hip, z), P3(lg.K, z), P3(lg.A, z), P3(lg.F, z), P3(tt, z)];
+      const ch = [P3(hip, z), P3(lg.K, z), P3(lg.A, lg.za), P3(lg.F, lg.fz), P3(tt, lg.fz)];
       for (let i = 0; i < ch.length - 1; i++) skelSeg.push(ch[i], ch[i + 1]);
       skelJ.push(ch[1], ch[2], ch[3]);
     }
@@ -560,8 +646,6 @@ export function createBird(kind) {
 
     if (first) {
       // winding: upper side = front face (decided once, on an open horizontal wing)
-      for (const W of wings) poseWing(W, { elev: 0, fold: 0 }, [0, 0, 0]);
-      for (const W of wings) W.B.index(new THREE.Vector3(0, 1, 0));
       tail.index(new THREE.Vector3(0, 1, 0));
       first = false;
       return setPose(p);
@@ -570,5 +654,8 @@ export function createBird(kind) {
     tail.done();
     return { chain, HC, legOut, wingOut };
   }
-  return { root, setPose, kind, sp, skel, joints, showSkeleton(v) { skel.visible = joints.visible = v; } };
+  // once: folded-wing fit, then the winding of the wing cards (on an open horizontal wing)
+  for (const W of wings) poseWing(W, { elev: 0, fold: 0 }, [0, 0, 0]);
+  for (const W of wings) W.B.index(new THREE.Vector3(0, 1, 0));
+  return { root, setPose, kind, sp, skel, joints, billM, head, torso, showSkeleton(v) { skel.visible = joints.visible = v; } };
 }

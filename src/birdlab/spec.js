@@ -5,30 +5,34 @@ function scaleX(pts, k) { return pts.map(([x, y]) => [x * k, y]); }
 
 export const DUCK = {
   name: 'duck',
-  torso: scaleX([[15, 0], [14, 4], [10, 6.8], [3, 7.6], [-5, 7.2], [-11, 5.5], [-15.5, 3], [-17, 0.5],
-    [-16, -2], [-12, -5], [-5, -7.2], [3, -7.4], [10, -5.5], [14, -3]], 1.06),
-  W: 14.5, shoulder: [7.5, 6.5], neck0: [12.5, 3.5], hip: [-3, -3], knee: [0, -4.5], legZ: 3.2,
-  tib: 7.0, tar: 4.6, toe: 5.6, legw: 0.8, tailB: [-15.5 * 1.06, 1.4], tailL: 10.5, tailW: 9, tailN: 14,
-  neckL: [4.5, 4.5, 3.6], neckW: [7.2, 5.6, 4.8], headA: 3.6, headB: 2.8, headW: 2.5,
+  // teardrop: deepest at the breast, straight back, the rear runs to a point at the tail
+  torso: [[17, 2.5], [15.5, 6.0], [11, 8.8], [6, 9.8], [0, 9.6], [-6, 8.6], [-12, 6.8], [-17, 4.2], [-20.5, 1.8],
+    [-18.5, -0.4], [-13, -3.0], [-7, -5.4], [0, -6.4], [7, -6.2], [12, -4.6], [15.5, -1.6]],
+  W: 13.0, shoulder: [7.5, 8.0], neck0: [13.0, 5.0], neck0f: [15.0, 0.8], hip: [-3, -3], knee: [0, -4.5], legZ: 3.0,
+  tib: 7.0, tar: 4.6, toe: 5.6, legw: 0.8, tailB: [-19.8, 1.8], tailL: 8.5, tailW: 9, tailN: 14,
+  neckL: [4.5, 4.5, 3.6], neckW: [7.6, 4.8, 4.3], headA: 3.9, headB: 3.0, headW: 2.7,
   bill: { L: 5.6, top: [[0, 1.1], [0.27, 0.75], [0.7, 0.6], [0.92, 0.4], [1, 0]], bot: [[0, -0.95], [0.2, -0.75], [0.9, -0.5], [1, 0]],
     w: [[0, 1.15], [0.6, 1.2], [0.9, 1.05], [1, 0.5]] },
-  wing: { hum: 7.0, uln: 6.8, hand: 7.5, prim: [14, 15, 16, 17, 17.5, 18, 18.5, 18.5, 18, 16.5], pw: 4.3,
-    ns: 12, sl: 11.5, sw: 3.9, nt: 4, tl: 11, tw: 3.8, cs: 5.5, cp: 5.0 },
-  tuck: { elev: 82, z: 0.40 }, leg: 0xe98a2b,
+  wing: { hum: 7.2, uln: 7.0, hand: 7.5, prim: [11.5, 12.5, 13.5, 14.5, 15.5, 16.5, 17.2, 17.8, 18, 17.4], pw: 4.4, fan: 82,
+    outline: { R: 40, le0: 0.5, leW: 2.5, c0: 15.5, cW: 13, sweep: 14, exp: 1.35, p1: 3, pexp: 0.9, p10: 1.2 },
+    ns: 14, sl: 12.5, sw: 3.6, nt: 5, tl: 11.5, tw: 3.8, cs: 5.5, cp: 5.0 },
+  tuck: { elev: 86, z: 0.30 }, leg: 0xe98a2b,
 };
 
 export const GULL = {
   name: 'gull',
-  torso: scaleX([[15, 0.5], [13.5, 5.5], [9, 8.2], [2, 8.8], [-6, 7.8], [-13, 5.2], [-17, 2.2], [-17.5, -0.5],
-    [-14, -4], [-7, -7.8], [1, -8.6], [9, -7], [13.5, -3.5]], 1.04),
-  W: 15.5, shoulder: [8, 7.5], neck0: [13, 5.5], hip: [-1.5, -4], knee: [1.5, -5], legZ: 2.8,
-  tib: 9.0, tar: 6.6, toe: 6.0, legw: 0.75, tailB: [-16.5 * 1.04, 1.4], tailL: 14.0, tailW: 13, tailN: 12,
-  neckL: [3.0, 2.8, 2.4], neckW: [10.5, 9.4, 8.2], headA: 4.2, headB: 3.6, headW: 3.4,
+  // the front runs on into the neck: in flight the head sits almost on the body
+  torso: [[17.3, 1.4], [16, 5.2], [12.5, 7.3], [9, 7.5], [2, 6.9], [-6, 5.8], [-13.5, 4.6], [-19, 3.2], [-22, 1.6],
+    [-19.2, -1.0], [-14, -2.6], [-8.3, -4.1], [1, -6.0], [9, -6.6], [13.5, -5.8], [16.3, -3.2]],
+  W: 13.5, shoulder: [8, 6.3], neck0: [13.5, 4.0], neck0f: [15.5, 1.4], hip: [-1.5, -4], knee: [1.5, -5], legZ: 2.6,
+  tib: 9.0, tar: 6.6, toe: 6.0, legw: 0.75, tailB: [-21.3, 1.3], tailL: 11.5, tailW: 13, tailN: 12,
+  neckL: [3.0, 2.8, 2.4], neckW: [9.6, 8.4, 7.4], headA: 4.0, headB: 3.2, headW: 3.1,
   bill: { L: 5.7, top: [[0, 0.95], [0.44, 0.75], [0.77, 0.75], [0.93, 0.4], [1, -0.25]], bot: [[0, -0.95], [0.26, -0.85], [0.67, -1.05], [0.75, -0.6], [0.93, -0.4], [1, -0.25]],
     w: [[0, 0.75], [0.5, 0.5], [0.85, 0.38], [1, 0.15]] },
-  wing: { hum: 11.0, uln: 12.5, hand: 11.0, prim: [22, 23.5, 25, 26.5, 28, 29.5, 31, 31.5, 31, 29.5], pw: 5.6,
-    ns: 14, sl: 15.5, sw: 4.6, nt: 5, tl: 15, tw: 4.6, cs: 7.0, cp: 6.0 },
-  tuck: { elev: 82, z: 0.40 }, leg: 0xe3a7a0,
+  wing: { hum: 11.5, uln: 13.0, hand: 11.0, prim: [20, 21.5, 23, 24.5, 26, 27.5, 28.5, 29.5, 30, 29], pw: 6.2, fan: 82,
+    outline: { R: 66, le0: 0.5, leW: 4.0, c0: 21, cW: 17.5, sweep: 20, exp: 1.45, p1: 4, pexp: 0.85, p10: 1.5 },
+    ns: 18, sl: 15.5, sw: 4.4, nt: 6, tl: 15, tw: 4.8, cs: 7.0, cp: 6.0 },
+  tuck: { elev: 86, z: 0.30 }, leg: 0xe3a7a0,
 };
 
 export const SPECIES = { drake: DUCK, hen: DUCK, gull: GULL };
@@ -47,17 +51,18 @@ const lerp = (a, b, t) => a + (b - a) * t;
 export function featherColors(kind, part, i) {
   if (kind === 'gull') {
     if (part === 'P') {
-      const k = i - 4, seg = [];
-      if (k >= 0) {
-        seg.push([lerp(0.80, 0.42, k / 5), 1.0, 0x1e1f22]);
-        if (i === 9) seg.push([0.80, 0.91, 0xf3f3ef]);
-        if (i === 8) seg.push([0.86, 0.91, 0xf3f3ef]);
-      }
-      seg.push([0.965, 1.0, 0xf3f3ef]);
-      return [0xb3bcc5, 0xdfe3e6, seg];
+      const seg = [];
+      if (i >= 5) {
+        seg.push([lerp(0.80, 0.50, (i - 5) / 4), 1.0, 0x1e1f22]);
+        if (i === 9) seg.push([0.80, 0.90, 0xf3f3ef]);
+        if (i === 8) seg.push([0.87, 0.92, 0xf3f3ef]);
+        seg.push([0.975, 1.0, 0xf3f3ef]);
+      } else seg.push([0.93, 1.0, 0xf3f3ef]);
+      const useg = seg.map(([a, b, c]) => [a, b, c === 0x1e1f22 ? 0x45474c : c]);
+      return [0xb3bcc5, 0xdfe3e6, seg, useg];
     }
-    if (part === 'S') return [0xb3bcc5, 0xeef0f0, [[0.84, 1, 0xf3f3ef]]];
-    if (part === 'T') return [0xb3bcc5, 0xeef0f0, [[0.72, 1, 0xf3f3ef]]];
+    if (part === 'S') return [0xb3bcc5, 0xeef0f0, [[0.9, 1, 0xf3f3ef]]];
+    if (part === 'T') return [0xb3bcc5, 0xeef0f0, [[0.92, 1, 0xf3f3ef]]];
     if (part === 'R') return [0xf1f1ed, 0xf1f1ed, []];
     return [0xb3bcc5, 0xf3f3ef, []];
   }

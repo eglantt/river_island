@@ -22,7 +22,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xb9d3e6);
 scene.fog = new THREE.Fog(0xb9d3e6, 12, 40);
 const camera = new THREE.PerspectiveCamera(40, 1, 0.02, 100);
-scene.add(new THREE.HemisphereLight(0xdcecff, 0xb4a888, 1.25));
+scene.add(new THREE.HemisphereLight(0xdcecff, 0xd6cfbd, 1.35));
 const sun = new THREE.DirectionalLight(0xfff2dc, 2.2);
 sun.position.set(-2.5, 5, 3); sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);

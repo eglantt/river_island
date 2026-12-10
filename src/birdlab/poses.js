@@ -12,18 +12,19 @@ const isDuck = (sp) => sp.name === 'duck';
 
 export const POSES = {
   stand: { name: 'Стоит', where: 'land', f(sp) {
-    return isDuck(sp) ? { pos: [0, 13.2], pitch: 12, neck: [72, 78, 55], head: -4, tail: 4, feet: [[0.5, 0], [-1.5, 0]], toe: [2, -4], wing: tuck(sp) }
-      : { pos: [0, 19.5], pitch: 16, neck: [62, 80, 60], head: -2, tail: 0, feet: [[2.5, 0], [0.5, 0]], toe: [0, -4], wing: tuck(sp) };
+    return isDuck(sp) ? { pos: [0, 14.0], pitch: 16, neck: [68, 100, 74], head: -6, tail: 0, neckScale: 1.08, feet: [[0.5, 0], [-1.5, 0]], toe: [2, -4], wing: tuck(sp) }
+      : { pos: [0, 18.5], pitch: 14, neck: [55, 72, 45], head: -4, tail: 0, feet: [[2.5, 0], [0.5, 0]], toe: [0, -4], wing: tuck(sp) };
   } },
   walk1: { name: 'Идёт, фаза 1', where: 'land', f: (sp) => walk(sp, 0) },
   walk2: { name: 'Идёт, фаза 2', where: 'land', f: (sp) => walk(sp, 1) },
   sit: { name: 'Сидит на берегу', where: 'land', f(sp) {
     return isDuck(sp) ? { pos: [0, 7.1], pitch: 3, neck: [70, 95, 40], head: -4, tail: 6, feet: [null, null], toe: [0, 0], wing: tuck(sp) }
-      : { pos: [0, 8.3], pitch: 5, neck: [65, 90, 50], head: -2, tail: 2, feet: [null, null], toe: [0, 0], wing: tuck(sp) };
+      : { pos: [0, 7.0], pitch: 5, neck: [60, 85, 45], head: -2, tail: 2, feet: [null, null], toe: [0, 0], wing: tuck(sp) };
   } },
   oneleg: { name: 'На одной ноге', where: 'land', f(sp) {
-    return isDuck(sp) ? { pos: [0, 13.2], pitch: 10, neck: [75, 85, 50], head: -4, tail: 4, feet: [[-0.5, 0], null], toe: [0, 0], wing: tuck(sp) }
-      : { pos: [0, 19.5], pitch: 14, neck: [62, 82, 60], head: -2, tail: 0, feet: [[1.0, 0], null], toe: [0, 0], wing: tuck(sp) };
+    // the standing foot goes under the middle of the body and the body leans over it a little
+    return isDuck(sp) ? { pos: [0, 13.2], pitch: 10, neck: [75, 85, 50], head: -4, tail: 4, feet: [[0.6, 0], null], toe: [0, 0], fz: [0.5, -sp.legZ], roll: 4, wing: tuck(sp) }
+      : { pos: [0, 19.5], pitch: 14, neck: [62, 82, 60], head: -2, tail: 0, feet: [[1.2, 0], null], toe: [0, 0], fz: [0.5, -sp.legZ], roll: 3, wing: tuck(sp) };
   } },
   swim: { name: 'Плывёт', where: 'water', f(sp) {
     return isDuck(sp) ? { pos: [0, 1.8], pitch: -2, neck: [72, 82, 50], head: -4, tail: 14, feet: [[1, -8.5], [-4, -8]], toe: [200, 160], wing: tuck(sp) }
@@ -32,11 +33,11 @@ export const POSES = {
   flyUp: { name: 'Полёт: крыло вверху', where: 'air', f: (sp) => fly(sp, true) },
   flyDown: { name: 'Полёт: крыло внизу', where: 'air', f: (sp) => fly(sp, false) },
   glide: { name: 'Парение', where: 'air', f(sp) {
-    const p = fly(sp, false); p.wing = { elev: -6, fold: 0.04, sweep: 0, roll: 0, glide: isDuck(sp) ? 0.15 : 0.45 }; return p;
+    const p = fly(sp, false); p.wing = isDuck(sp) ? { elev: -4, fold: 0.03, sweep: 0, roll: 0, glide: 0.15, dip: 4 } : { elev: -12, fold: 0.04, sweep: 0, roll: 0, glide: 0.6, dip: 24 }; return p;
   } },
   prelanding: { name: 'Перед посадкой', where: 'air', f(sp) {
     const d = isDuck(sp);
-    const p = { pos: [0, 0], pitch: d ? 38 : 32, tail: -30, tailFan: 1, toe: [-25, -35], neck: d ? [52, 25, 0] : [55, 25, 5], head: -6 };
+    const p = { pos: [0, 0], pitch: d ? 38 : 32, tail: -65, tailFan: 1, toe: [-25, -35], neck: d ? [52, 25, 0] : [55, 25, 5], head: -6 };
     p.feet = d ? [W_(p, 8, -17), W_(p, 6, -17.5)] : [W_(p, 10, -19), W_(p, 8, -19.5)];
     p.wing = { elev: -38, fold: 0.08, sweep: 22, roll: 18, glide: 0 };
     return p;
@@ -53,6 +54,9 @@ export const POSES = {
     p.wing = { elev: -30, fold: 0.05, sweep: -4, roll: 0, glide: 0 };
     return p;
   } },
+  spread: { name: 'Крылья раскрыты (силуэт)', where: 'air', f(sp) {
+    const p = fly(sp, false); p.wing = { elev: 0, fold: 0, sweep: 0, roll: 0, glide: 0, dip: 0 }; return p;
+  } },
   raised: { name: 'Крылья подняты над спиной', where: 'land', f(sp) {
     const p = POSES.stand.f(sp); p.wing = { elev: -90, fold: 0, sweep: 0, roll: 0, glide: 0 }; return p;
   } },
@@ -66,9 +70,9 @@ function walk(sp, ph) {
 }
 function fly(sp, up) {
   const d = isDuck(sp);
-  const p = { pos: [0, 0], pitch: d ? -4 : -2, tail: 0, tailFan: 0.1, toe: [195, 190], neck: d ? [8, 2, -4] : [22, 8, -2], head: d ? -4 : -10 };
+  const p = { pos: [0, 0], pitch: d ? -4 : -2, tail: 0, tailFan: 0.1, toe: [195, 190], neck: d ? [20, 14, 6] : [0, -2, -6], head: d ? -8 : -10, neckLow: 1, sleek: 1, neckScale: d ? 1.2 : 0.95 };
   p.feet = d ? [W_(p, -15, -6.5), W_(p, -15.5, -6)] : [W_(p, -17, -7), W_(p, -17.5, -6.5)];
-  p.wing = up ? { elev: -62, fold: 0.32, sweep: -8, roll: 0, glide: 0 } : { elev: d ? 52 : 38, fold: 0, sweep: 8, roll: 0, glide: d ? 0 : 0.25 };
+  p.wing = up ? { elev: -62, fold: 0.32, sweep: -8, roll: 0, glide: 0, dip: -10 } : { elev: d ? 26 : 20, fold: 0, sweep: 8, roll: 0, glide: d ? 0 : 0.25, dip: d ? 30 : 26 };
   return p;
 }
 
@@ -86,7 +90,10 @@ export function normalize(sp, p) {
   const q = JSON.parse(JSON.stringify(p));
   q.tailFan = q.tailFan == null ? 0.15 : q.tailFan;
   q.bill = q.bill || 0;
-  for (const k of ['elev', 'fold', 'sweep', 'roll', 'glide']) if (q.wing[k] == null) q.wing[k] = 0;
+  for (const k of ['elev', 'fold', 'sweep', 'roll', 'glide', 'dip']) if (q.wing[k] == null) q.wing[k] = 0;
+  q.roll = q.roll || 0; q.neckLow = q.neckLow || 0; q.sleek = q.sleek || 0; q.neckScale = q.neckScale || 1;
+  if (q.fluff == null) q.fluff = q.sleek ? 0 : (sp.name === 'duck' ? 1 : 0.4);
+  q.fz = q.fz || [sp.legZ, -sp.legZ];
   for (let i = 0; i < 2; i++) if (!q.feet[i]) { q.feet[i] = W_(q, sp.knee[0] - 3, sp.knee[1] - 1); q.toe[i] = q.pitch - 170; q.hid = q.hid || []; q.hid[i] = 1; }
   q.hid = q.hid || [0, 0]; q.hid[0] = q.hid[0] || 0; q.hid[1] = q.hid[1] || 0;
   delete q.far; delete q.where;
