@@ -160,8 +160,26 @@ export function makeFoliageAtlas(size) {
 }
 
 // Builder for foliage cards: quads with atlas uvs and volume-style normals (pointing out of the crown centre).
+// ---- wind v2 (demo): per-vertex tree data, filled while a tree / bush is being emitted ----
+// cur: { rx, rz, ry, H, sp (species index), ax, ay, az, L (branch length), hang, trunk (attach = the vertex itself) }
+export const WCTX = { on: false, cur: null };
+// arrays: [A (root x, root z, height, species), B (branch attach xyz, branch length), C (hang, root y), D (strand start xyz)]
+export function wpush(W, v) {
+  const [arrA, arrB, arrC, arrD] = W, c = WCTX.cur;
+  if (!c) { arrA.push(v.x, v.z, 0, 7); arrB.push(v.x, v.y, v.z, 1); arrC.push(0, v.y); arrD.push(v.x, v.y, v.z); return; }
+  arrA.push(c.rx, c.rz, c.H, c.sp);
+  if (c.trunk) arrB.push(v.x, v.y, v.z, 1); else arrB.push(c.ax, c.ay, c.az, c.L);
+  arrC.push(c.hang, c.ry);
+  if (c.trunk || c.sx === undefined) arrD.push(v.x, v.y, v.z); else arrD.push(c.sx, c.sy, c.sz);
+}
+export function wattrs(g, W) {
+  if (!W[0].length) return;
+  g.setAttribute('wndA', new THREE.Float32BufferAttribute(W[0], 4)); g.setAttribute('wndB', new THREE.Float32BufferAttribute(W[1], 4));
+  g.setAttribute('wndC', new THREE.Float32BufferAttribute(W[2], 2)); g.setAttribute('wndD', new THREE.Float32BufferAttribute(W[3], 3));
+}
+
 export class CardAcc {
-  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; }
+  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; this.W = [[], [], [], []]; }
   // centre, half-width/height vectors (ax, ay), tile, crown centre for normals, tint, sway (bottom, top), flipU
   card(c, ax, ay, tile, crownC, col, swB = 0.3, swT = 0.8, flipU = false) {
     const [u0, v0, u1, v1] = tileUV(tile), pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
@@ -177,6 +195,7 @@ export class CardAcc {
     for (const i of [0, 1, 2, 0, 2, 3]) {
       const q = corner[i]; this.p.push(q.x, q.y, q.z); this.n.push(nrm[i].x, nrm[i].y, nrm[i].z);
       this.uv.push(uv[i][0], uv[i][1]); this.c.push(col.r * ao[i], col.g * ao[i], col.b * ao[i]); this.s.push(i >= 2 ? swT : swB);
+      if (WCTX.on) wpush(this.W, q);
     }
   }
   // geometry from Acc-like (no uv) blob for the dark core, uv projected onto the core tile
@@ -185,6 +204,7 @@ export class CardAcc {
     for (let i = 0; i < P.count; i++) {
       const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
       this.p.push(x, y, z); this.n.push(Nn.getX(i), Nn.getY(i), Nn.getZ(i)); this.c.push(col.r, col.g, col.b); this.s.push(sway);
+      if (WCTX.on) wpush(this.W, new THREE.Vector3(x, y, z));
       const fu = ((x + z) * 0.35 % 1 + 1) % 1, fv = ((y * 0.45) % 1 + 1) % 1;
       this.uv.push(u0 + (0.05 + 0.9 * fu) * (u1 - u0), v0 + (0.05 + 0.9 * fv) * (v1 - v0));
     }
@@ -195,6 +215,7 @@ export class CardAcc {
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.s, 1));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.computeBoundingSphere();
+    wattrs(g, this.W);
     return g;
   }
 }
@@ -252,7 +273,7 @@ export function makeBark(kind, size = 256) {
 
 // accumulator that keeps uvs (for bark)
 export class TexAcc {
-  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; }
+  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; this.W = [[], [], [], []]; }
   add(geo, colorFn, swayFn, us = 1, vs = 1) {
     const g = geo.index ? geo.toNonIndexed() : geo, P = g.attributes.position, Nn = g.attributes.normal, UV = g.attributes.uv, v = new THREE.Vector3(), nn = new THREE.Vector3();
     for (let i = 0; i < P.count; i++) {
@@ -260,6 +281,7 @@ export class TexAcc {
       this.p.push(v.x, v.y, v.z); this.n.push(nn.x, nn.y, nn.z);
       const c = colorFn(v, nn); this.c.push(c.r, c.g, c.b); this.s.push(swayFn ? swayFn(v) : 0);
       this.uv.push(UV ? UV.getX(i) * us : 0, UV ? UV.getY(i) * vs : 0);
+      if (WCTX.on) wpush(this.W, v);
     }
     if (g !== geo) g.dispose(); geo.dispose();
   }
@@ -267,7 +289,7 @@ export class TexAcc {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.s, 1));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.computeBoundingSphere(); return g;
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.computeBoundingSphere(); wattrs(g, this.W); return g;
   }
 }
 

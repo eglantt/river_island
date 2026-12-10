@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { makeNoise, rng } from './noise.js';
-import { makeFoliageAtlas, CardAcc, cardAxes, TILE, makeBark, TexAcc, leafGeo } from './foliage.js';
+import { makeFoliageAtlas, CardAcc, cardAxes, TILE, makeBark, TexAcc, leafGeo, WCTX, wpush, wattrs } from './foliage.js';
 import { growSkeleton, pipeRadii, skeletonTubes, tube, rootPath, samplePts } from './treegen.js';
 import { U, patch, waterMaterial, rainMaterial, pointsMaterial, mistMaterial, skyMaterial } from './shaders.js';
 
@@ -10,7 +10,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 // ---------- geometry accumulator (non-indexed position/normal/color/sway) ----------
 export class Acc {
-  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; }
+  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.W = [[], [], [], []]; }
   add(geo, colorFn, swayFn) {
     const g = geo.index ? geo.toNonIndexed() : geo;
     const P = g.attributes.position, N = g.attributes.normal, v = new THREE.Vector3(), nn = new THREE.Vector3();
@@ -18,6 +18,7 @@ export class Acc {
       v.fromBufferAttribute(P, i); nn.fromBufferAttribute(N, i);
       this.p.push(v.x, v.y, v.z); this.n.push(nn.x, nn.y, nn.z);
       const c = colorFn(v, nn); this.c.push(c.r, c.g, c.b); this.s.push(swayFn ? swayFn(v) : 0);
+      if (WCTX.on) wpush(this.W, v);
     }
     if (g !== geo) g.dispose(); geo.dispose();
   }
@@ -27,6 +28,7 @@ export class Acc {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
     g.setAttribute('sway', new THREE.Float32BufferAttribute(this.s, 1));
+    wattrs(g, this.W);
     g.computeBoundingSphere();
     return g;
   }
@@ -98,11 +100,12 @@ function foliageMats(Q) {
 export function buildWorld(seed, Q) {
   let Hmesh = null;
   let world_bake = () => {}, world_dispose = () => {};
-  const bushList = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  const bushList = [], demoPts = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
   // Each block of the world draws from its own random stream that depends only on the seed (never on the quality
   // preset): a quality-dependent count in one block (leaves, grass blades...) must not shift what comes after it.
   const stream = (k) => rng(((seed ^ Math.imul(0x9e3779b1, k + 1)) >>> 0) || 1), sec = (k) => { Rsrc = stream(k); };
   const meshes = {};
+  WCTX.on = !!Q.wind2; WCTX.cur = null; // wind v2 data (wind demo only)
   // ---------- river & island shape ----------
   // river: straight calm reach at the island, then big bends up- and downstream (S-curve)
   const SG = R() < 0.5 ? -1 : 1, PH = R() * 6.28, WG = 4 + R() * 3, HW = 40;
@@ -462,7 +465,7 @@ export function buildWorld(seed, Q) {
     }
     return null;
   };
-  const leafCols = { oak: ['#4f7d2e', '#5f8a34', '#3f6a28'], birch: ['#7da23a', '#8db345', '#6c9433'], willow: ['#7c9a3e', '#8aa84a', '#6a8a36'], bush: ['#3d6b2a', '#4b7a2f', '#567f30', '#35602a'] };
+  const leafCols = { oak: ['#4f7d2e', '#5f8a34', '#3f6a28'], birch: ['#7da23a', '#8db345', '#6c9433'], willow: ['#7c9a3e', '#8aa84a', '#6a8a36'], poplar: ['#6f9a38', '#7da840', '#5e8a30'], bush: ['#3d6b2a', '#4b7a2f', '#567f30', '#35602a'] };
 
   // ---- island trees: textured bark with root flare and roots; individual leaves on twigs (or cards) ----
   const barkTex = { rough: makeBark('rough'), birch: makeBark('birch') };
@@ -480,6 +483,9 @@ export function buildWorld(seed, Q) {
     willow: { h: [9.5, 11.5], rBase: 0.4, trunkF: 0.27, wob: 0.08, step: 0.42, di: 2.5, dk: 0.65, nPts: 850, persist: 0.55, kink: 0.15, elbowP: 0.2, elbow: 0.4, maxKids: 3, rTip: 0.009, flare: 0.65, flareK: 0.8, irr: 0.15,
       env: (x, y, z, h) => { const dy = (y - h * 0.52) / (h * 0.48), rr = h * (0.47 + 0.05 * N.n2(x * 0.3 + 1, z * 0.3)); return y > h * 0.33 && (x * x + z * z) / (rr * rr) + dy * dy < 1; },
       trop: (n) => new V3(0, n.out < 2.5 ? 0.45 : 0.08, 0) },
+    poplar: { h: [15, 18], rBase: 0.3, trunkF: 0.35, wob: 0.04, step: 0.38, di: 2.0, dk: 0.55, nPts: 800, persist: 0.6, kink: 0.1, elbowP: 0.1, elbow: 0.25, maxKids: 3, rTip: 0.008, flare: 0.5, flareK: 0.6, irr: 0.08,
+      env: (x, y, z, h) => { const dy = (y - h * 0.6) / (h * 0.42), rr = h * (0.11 + 0.03 * N.n2(x * 0.5, z * 0.5)); return y > h * 0.2 && (x * x + z * z) / (rr * rr) + dy * dy < 1; },
+      trop: () => new V3(0, 0.7, 0) },
     dead: { h: [7, 9], rBase: 0.32, trunkF: 0.38, wob: 0.16, step: 0.4, di: 3.0, dk: 0.75, nPts: 320, persist: 0.45, kink: 0.24, elbowP: 0.38, elbow: 0.7, maxKids: 3, rTip: 0.012, flare: 0.6, flareK: 0.8, irr: 0.2, env: null,
       trop: (n) => new V3(0, 0.22, 0) },
   };
@@ -532,8 +538,8 @@ export function buildWorld(seed, Q) {
     trunkAcc.add(capDisc(p1, t1, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, t1, r1, weather), () => 0);
     trunkAcc.add(capDisc(p0, t0, r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, t0, r0, weather), () => 0);
   }
-  function emitBark(nodes, S, bt, colorFn, swayT, seed) {
-    const emit = (g, nd) => barkAcc[bt].add(g, colorFn(nd), swayT, 1, 1); emit.count = 0;
+  function emitBark(nodes, S, bt, colorFn, swayT, seed, wcFn) {
+    const emit = (g, nd) => { if (wcFn && WCTX.on) WCTX.cur = wcFn(nd); barkAcc[bt].add(g, colorFn(nd), swayT, 1, 1); }; emit.count = 0;
     emit.cap = (g, nd) => { const u = g.userData; trunkAcc.add(g, woodEnd(u.c, u.axis, u.r, 0.12, u.broken), () => 0); };
     skeletonTubes(nodes, { noise: barkNoise, irr: S.irr, seed, flare: S.flare, flareK: S.flareK, twist: 0.12, uvScale: 0.6 }, emit);
   }
@@ -556,7 +562,7 @@ export function buildWorld(seed, Q) {
   // quality-dependent leaf count does not disturb the stream of whatever placed it
   function tree(x, z, kind, leanO, leafK = 1) {
     const keep = Rsrc; Rsrc = stream(1000 + ((Math.round(x * 37) * 73856093) ^ (Math.round(z * 37) * 19349663)) % 100000);
-    try { treeBody(x, z, kind, leanO, leafK); } finally { Rsrc = keep; }
+    try { treeBody(x, z, kind, leanO, leafK); } finally { Rsrc = keep; WCTX.cur = null; }
   }
   function treeBody(x, z, kind, leanO, leafK = 1) {
     const g0 = H(x, z), base = new V3(x, g0 - 0.3, z);
@@ -567,6 +573,22 @@ export function buildWorld(seed, Q) {
     pipeRadii(nodes, S.rTip, S.rBase);
     nodes.forEach((nd) => { if (nd.broken) nd.r = nodes[nd.parent].r * 0.85; });
     trunks.push([x, z, S.rBase + 0.25, kind, height]);
+    // wind v2: every branch swings about the point where it leaves the trunk; the trunk itself only bends
+    let wcFor = null;
+    if (WCTX.on) {
+      nodes.forEach((nd, i) => { nd.i = i; });
+      const baseOf = new Int32Array(nodes.length), Lb = new Map();
+      nodes.forEach((nd, i) => { baseOf[i] = nd.trunk || nd.parent < 0 ? i : (nodes[nd.parent].trunk ? i : baseOf[nd.parent]); });
+      nodes.forEach((nd, i) => { if (!nd.trunk) { const b = baseOf[i]; Lb.set(b, Math.max(Lb.get(b) || 0.5, nd.p.distanceTo(nodes[b].p))); } });
+      const wc0 = { rx: x, rz: z, ry: g0, H: height, sp: { birch: 0, willow: 1, oak: 2, dead: 3, poplar: 5 }[kind] ?? 7, hang: 0 };
+      const hangK = kind === 'birch' ? 0.6 : kind === 'willow' ? 0.5 : 0;
+      wcFor = (nd) => {
+        if (!nd || nd.trunk || nd.i === undefined) return { ...wc0, trunk: true };
+        const b = baseOf[nd.i], a = nodes[b].parent >= 0 ? nodes[nodes[b].parent].p : nodes[b].p;
+        return { ...wc0, ax: a.x, ay: a.y, az: a.z, L: (Lb.get(b) || 1) + 0.3, hang: hangK, trunk: false };
+      };
+      WCTX.cur = wcFor(null);
+    }
     const bt = kind === 'birch' ? 'birch' : 'rough';
     const tintB = kind === 'willow' ? C('#d2c6b0') : kind === 'oak' ? C('#cdbca4') : kind === 'dead' ? deadTint : C('#ffffff');
     const swayT = (v) => Math.max(0, (v.y - g0) / height) ** 2 * (kind === 'dead' ? 0.1 : 0.3);
@@ -580,7 +602,8 @@ export function buildWorld(seed, Q) {
       else tmp.lerp(C('#56703a'), sm(g0 + 1.2, g0, v.y) * sm(0.1, -0.6, n.z) * 0.55);
       return tmp;
     };
-    emitBark(nodes, S, bt, colorFn, swayT, x * 0.37 + z);
+    emitBark(nodes, S, bt, colorFn, swayT, x * 0.37 + z, wcFor);
+    if (wcFor) WCTX.cur = wcFor(null);
     addRoots(base, S, bt, colorFn, kind === 'birch' ? 3 : 5 + Math.floor(R() * 3), swayT);
     if (kind === 'dead') return;
     // leaf-bearing nodes: near the tips
@@ -601,7 +624,8 @@ export function buildWorld(seed, Q) {
       }
       cardAcc.rad = 0; return;
     }
-    const LCOL = leafCols[kind].map((h) => C(h)), twigs = [];
+    const LCOL = (leafCols[kind] || leafCols.birch).map((h) => C(h)), twigs = [];
+    if (WCTX.on) { const tp = twigs.push.bind(twigs); twigs.push = (t) => tp([...t, WCTX.cur]); }
     const putLeaf = (pos, ldir, nrm, s) => {
       _by.copy(ldir).normalize(); _bz.copy(nrm).addScaledVector(_by, -nrm.dot(_by)).normalize(); _bx.crossVectors(_by, _bz);
       _m4.makeBasis(_bx, _by, _bz); _m4.scale(new V3(s, s, s)); _m4.setPosition(pos);
@@ -609,13 +633,14 @@ export function buildWorld(seed, Q) {
       const ao = (0.55 + 0.45 * Math.pow(d, 1.3)) * (0.85 + 0.15 * up);
       const c = LCOL[Math.floor(R() * LCOL.length)].clone().multiplyScalar(ao * (0.88 + R() * 0.24) * 1.02);
       if (R() < 0.04 && kind !== 'willow') c.lerp(C('#b8a640'), 0.6);
-      leafInst[kind].push([_m4.clone(), c]);
+      let wd = null; if (WCTX.on) { wd = [[], [], [], []]; wpush(wd, pos); }
+      leafInst[kind === 'poplar' ? 'birch' : kind].push([_m4.clone(), c, wd]);
     };
     const total = Q.leaves * leafK * (kind === 'birch' ? 1.7 : kind === 'willow' ? 4.2 : 2.3);
     // weight outer nodes higher (the inside of a crown is shaded and bare)
     const wOf = (nd) => 0.25 + Math.pow(Math.min(1, nd.p.distanceTo(cc) / crad), 2);
     const cum = []; let wsum = 0; for (const nd of lnodes) { wsum += wOf(nd); cum.push(wsum); }
-    const pick = () => { const r = R() * wsum; let lo = 0, hi = cum.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < r) lo = m + 1; else hi = m; } return lnodes[lo]; };
+    const pick = () => { const r = R() * wsum; let lo = 0, hi = cum.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < r) lo = m + 1; else hi = m; } if (wcFor) WCTX.cur = wcFor(lnodes[lo]); return lnodes[lo]; };
     if (kind === 'willow') {
       const perStep = 3, nStreams = Math.round(total / 42);
       for (let s = 0; s < nStreams; s++) {
@@ -623,6 +648,7 @@ export function buildWorld(seed, Q) {
         const out = start.clone().sub(cc).setY(0); if (out.lengthSq() < 1e-4) out.set(R() - 0.5, 0, R() - 0.5); out.normalize();
         const room = start.y - g0 - 0.7 - R() * 0.5; if (room < 0.5) continue;
         const L = Math.min(4.5, room) * (0.6 + R() * 0.4), steps = 13 + Math.floor(R() * 5);
+        if (wcFor) { const c = WCTX.cur && !WCTX.cur.trunk ? WCTX.cur : { ...wcFor(null), trunk: false, ax: start.x, ay: start.y, az: start.z, L: 1 }; WCTX.cur = { ...c, sx: start.x, sy: start.y, sz: start.z, hang: 1 }; } // a hanging shoot: a streamer that also follows its branch
         // short rise up-out, then the shoot falls
         const rise = start.clone().addScaledVector(out, 0.12 + R() * 0.12).add(new V3(0, 0.1 + R() * 0.1, 0));
         twigs.push([start, rise, 'shoot']);
@@ -644,6 +670,7 @@ export function buildWorld(seed, Q) {
       const perTwig = kind === 'birch' ? 12 : 9, nTw = Math.round(total / perTwig);
       for (let s = 0; s < nTw; s++) {
         const nd = pick(), start = nd.p.clone().lerp(nd.parent >= 0 ? nodes[nd.parent].p : nd.p, R() * 0.8);
+        if (wcFor && WCTX.cur && !WCTX.cur.trunk) WCTX.cur = { ...WCTX.cur, sx: start.x, sy: start.y, sz: start.z, hang: kind === 'birch' ? 1 : 0 };
         const hz = nd.d.clone().setY(0); if (hz.lengthSq() < 1e-4) hz.set(R() - 0.5, 0, R() - 0.5);
         hz.normalize().add(new V3(R() - 0.5, 0, R() - 0.5).multiplyScalar(1.4)).normalize();
         let pts;
@@ -670,7 +697,8 @@ export function buildWorld(seed, Q) {
       }
     }
     const woodC = C('#8c8c52'), twigC = C('#7a6a58');
-    for (const [a0, a1, kd] of twigs) {
+    for (const [a0, a1, kd, wc] of twigs) {
+      if (WCTX.on) WCTX.cur = wc;
       const r0 = kd === 'shoot' ? 0.006 : kd === 'btwig' ? 0.005 : 0.008, r1 = 0.003;
       trunkAcc.add(limbGeo(a0, a1, r0, r1, 3, 1), () => (kd === 'shoot' ? woodC : kd === 'btwig' ? twigBirch : twigC), swayT);
     }
@@ -726,6 +754,8 @@ export function buildWorld(seed, Q) {
       for (let t = 0; t < 200 && !s; t++) { const c = randIsland(0.9, 50); if (c && islandE(c[0], c[1]) > 0.62 && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 6)) s = c; }
       if (s) tree(s[0], s[1], 'dead');
     }
+    // wind demo only: two poplars on the meadow of the far bank (there are no poplars in the game)
+    if (Q.wind2) for (const [xx, dd] of [[14, 5], [19.5, 6.5]]) { const sd = -cliffSide, zz = mz(xx) + sd * (hwAt(xx) + dd); tree(xx, zz, 'poplar'); demoPts.push([xx, zz, 'poplar']); }
     sec(2);
     { // a snag lying half in the water at the edge of the sand bar
       const [sx, sz] = sbC(), dz = -sbSide;
@@ -829,6 +859,12 @@ export function buildWorld(seed, Q) {
       const L = leafInst[kd]; if (!L.length) continue;
       const im = new THREE.InstancedMesh(LG[kd], leafMatI, L.length);
       L.forEach(([mm, c], i) => { im.setMatrixAt(i, mm); im.setColorAt(i, c); });
+      if (Q.wind2) {
+        const A = new Float32Array(L.length * 4), B = new Float32Array(L.length * 4), Cc = new Float32Array(L.length * 2), D = new Float32Array(L.length * 3);
+        L.forEach(([, , wd], i) => { if (wd) { A.set(wd[0], i * 4); B.set(wd[1], i * 4); Cc.set(wd[2], i * 2); D.set(wd[3], i * 3); } });
+        LG[kd].setAttribute('iWA', new THREE.InstancedBufferAttribute(A, 4)); LG[kd].setAttribute('iWB', new THREE.InstancedBufferAttribute(B, 4));
+        LG[kd].setAttribute('iWC', new THREE.InstancedBufferAttribute(Cc, 2)); LG[kd].setAttribute('iWD', new THREE.InstancedBufferAttribute(D, 3));
+      }
       im.userData.leaf = true; im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = true; im.receiveShadow = true; group.add(im);
     }
     // bushes (their places from their own stream, the cards of each bush from the bush's own stream)
@@ -839,6 +875,7 @@ export function buildWorld(seed, Q) {
       const [x, z] = c, g0 = H(x, z), col = C(leafCols.bush[Math.floor(R() * 4)]), k = 3 + Math.floor(R() * 4), sz = 0.6 + R() * 0.6;
       bushList.push([x, z, sz * 0.9]);
       const keepB = Rsrc; Rsrc = stream(200 + i);
+      if (WCTX.on) WCTX.cur = { rx: x, rz: z, ry: g0, H: sz * 1.4, sp: 6, hang: 0, trunk: true };
       const bc = new THREE.Vector3(x, g0 + sz * 0.55, z);
       const nb = Q.bushCards + k, nin = Math.round(nb * 0.4);
       for (let j = 0; j < nb; j++) {
@@ -847,7 +884,7 @@ export function buildWorld(seed, Q) {
         const [ax, ay] = cardAxes(R, size, out, 'out');
         bushCards.rad = sz * 0.9; bushCards.card(p, ax, ay, R() < 0.5 ? TILE.bush2 : TILE.bush, bc, tint(1), Math.max(0, p.y - size - g0) * 0.25, (p.y + size - g0) * 0.25, R() < 0.5);
       }
-      Rsrc = keepB;
+      Rsrc = keepB; WCTX.cur = null;
     }
     sec(4);
     // rocks along the shore
@@ -1656,7 +1693,8 @@ export function buildWorld(seed, Q) {
   }
   if (!spawn) spawn = [0, zc0];
 
-  return { bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
+  WCTX.on = false; WCTX.cur = null;
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 
 // Shared uniforms updated once per frame
 export const U = {
+  // wind v2 (wind demo): parameter block and per-species flexibility / lean (see wind-demo.js for the meaning)
+  uWP: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector4()) }, uSpF: { value: [1, 0.85, 0.5, 0.2, 0.55, 0.8, 1, 0.6] }, uSpL: { value: [1, 1, 1, 1, 1, 1, 1, 1] },
   uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(0.85, 0.53) },
   tNoise: { value: null }, tHzn: { value: null }, tWaterN: { value: null }, tDepth: { value: null },
   uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.1 }, uDark: { value: 0 },
@@ -41,7 +43,44 @@ vec3 skyBase(vec3 d){
 `;
 
 // ---------- generic material patch: wind sway, cloud shadows, ground detail ----------
+export const WOPT = { v2: false };
+const W2HEAD = /* glsl */`
+uniform vec4 uWP[6]; uniform float uSpF[8]; uniform float uSpL[8];
+varying float vFl;
+#ifdef TWA
+attribute vec4 wndA; attribute vec4 wndB; attribute vec2 wndC; attribute vec3 wndD;
+#endif
+#ifdef LEAFI
+attribute vec4 iWA; attribute vec4 iWB; attribute vec2 iWC; attribute vec3 iWD;
+#endif
+float w2hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+// the gust field: two octaves of noise drifting downwind, so a gust is a patch that runs over the trees and the grass
+float w2gust(vec2 p) {
+  vec2 q = (p - uWindDir * uTime * uWP[2].w * (0.3 + uWind)) / max(uWP[2].z, 2.0);
+  float g = texture2D(tNoise, q).b * 0.65 + texture2D(tNoise, q * 2.3 + 0.37).b * 0.35;
+  float c = 0.5 - 0.5 * clamp(uWP[4].w, 0.05, 1.0) * 0.6;
+  return smoothstep(c - 0.05, 1.0 - c + 0.05, g);
+}
+// bend a point given relative to the root: cantilever shape (offset ~ height^2), the length from the root is kept
+vec3 w2bend(vec3 rel, float H, float A, vec2 dir) {
+  float t = clamp(rel.y / max(H, 0.1), 0.0, 1.3), L = length(rel);
+  rel.xz += dir * (A * H * t * t);
+  return L > 1e-4 ? normalize(rel) * L : rel;
+}
+vec3 w2rot(vec3 v, vec3 k, float a) { float c = cos(a), s = sin(a); return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c); }
+`;
 const PROJ = /* glsl */`
+#if defined(WIND2) && defined(LEAFI)
+{ // leaf flutter: the blade twists about its midrib (local y), fast and small
+  vec2 lp = instanceMatrix[3].xz;
+  float WLf = uWind * uWind, gl = w2gust(lp), fph = w2hash(lp * 7.3) * 6.283;
+  float fs = sin(uTime * uWP[2].x * 6.283 * (0.8 + 0.4 * w2hash(lp * 3.1)) + fph);
+  float fa = uWP[1].w * (0.12 * uWind + WLf) * (0.4 + gl) * fs;
+  float c = cos(fa), sn = sin(fa);
+  transformed.xz = vec2(c * transformed.x - sn * transformed.z, sn * transformed.x + c * transformed.z);
+  vFl = max(0.0, fs) * clamp(WLf * (0.4 + gl) * 1.6, 0.0, 1.0) * step(0.5, w2hash(lp * 11.7) + gl * 0.6);
+}
+#endif
 #ifdef LILY
   transformed.xz *= mix(0.25, 1.0, uOpen * sway + (1.0 - sway));
   transformed.y += sway * (1.0 - uOpen) * 0.05;
@@ -61,6 +100,70 @@ vec4 mvPosition = vec4(transformed, 1.0);
   #endif
 #endif
 vec4 wpp = modelMatrix * mvPosition;
+#ifdef WIND2
+{
+  float wind = uWind, WL = wind * wind;
+  vec2 dir = uWindDir;
+  vec3 kx = vec3(dir.y, 0.0, -dir.x); // rotating about kx by +a tilts "up" toward the wind
+#if defined(TWA) || defined(LEAFI)
+  #ifdef LEAFI
+  vec4 WA = iWA, WB = iWB; vec2 WC = iWC; vec3 WD = iWD;
+  #else
+  vec4 WA = wndA, WB = wndB; vec2 WC = wndC; vec3 WD = wndD;
+  #endif
+  float H = WA.z;
+  if (H > 0.05) {
+    int sp = int(WA.w + 0.5);
+    float flex = uSpF[sp], leanK = uSpL[sp];
+    vec3 root = vec3(WA.x, WC.y, WA.y);
+    float g = w2gust(root.xz), ph = w2hash(root.xz) * 6.283;
+    vGust = g;
+    // whole tree: steady lean + slow sway (its own period) + the gust; the trunk bends as a beam, its length kept
+    float per = max(uWP[0].z, 0.5) * mix(0.8, 1.25, w2hash(root.xz + 3.1)) * (0.75 + 0.025 * H);
+    float osc = sin(uTime * 6.283 / per + ph) + 0.35 * sin(uTime * 6.283 / per * 2.3 + ph * 1.7);
+    float A = flex * leanK * (uWP[0].x * WL * (1.0 + uWP[0].w * (g - 0.35)) + uWP[0].y * (0.06 * wind + WL) * osc * 0.5);
+    // the branch (attached at att) and, on it, a strand that starts at WD (a hanging shoot); for the trunk all three coincide
+    vec3 att = WB.xyz, sv = WD - att, dv = wpp.xyz - WD, b = sv + dv;
+    vec3 attB = root + w2bend(att - root, H, A, dir);
+    // the branch swings about where it leaves the trunk: streams out with the wind, swings in its own rhythm;
+    // hanging shoots (willow, birch) are lifted and carried downwind like ribbons
+    float bl = length(b), bw = clamp(bl / max(WB.w, 0.2), 0.0, 1.0);
+    float bph = w2hash(att.xz + att.y) * 6.283;
+    float bosc = sin(uTime * 6.283 * (0.45 + 0.5 * w2hash(att.xz + 1.7)) * (0.6 + 0.8 * wind) + bph);
+    float upd = clamp(b.y / max(bl, 1e-3) * 2.5, -1.0, 1.0);
+    float phi = bw * flex * (uWP[1].x * WL * (0.5 + 0.9 * g) * upd + uWP[1].y * (0.08 * wind + WL) * bosc * 0.35);
+    float dl = length(dv), hangW = WC.x * smoothstep(0.0, -0.3, dv.y);
+    float psi = hangW * uWP[1].z * WL * (0.5 + 0.9 * g) * (1.0 + 0.2 * bosc) * min(1.0, dl / 0.6);
+    vec3 b2 = w2rot(sv, kx, phi) + w2rot(dv, kx, phi - psi);
+    float ta = clamp((att.y - root.y) / max(H, 0.1), 0.0, 1.3);
+    b2 = w2rot(b2, kx, 2.0 * A * ta); // the branch follows the slope of the bent trunk
+    wpp.xyz = attB + b2;
+  }
+#elif defined(USE_INSTANCING)
+  // instanced plants (grass, reeds, flowers, bank bushes, the bank forest and its impostors): each instance bends
+  // as a whole about its root, with the gust taken at the root, so a stem / a tree never distorts
+  vec3 root = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  float Hs = WH * length(instanceMatrix[1].xyz);
+  float g = w2gust(root.xz), ph = w2hash(root.xz) * 6.283;
+  vGust = g;
+  float A = 0.0;
+  #if defined(WKG) || defined(WKR)
+    #ifdef WKR
+    float lean = uWP[3].z, gr = uWP[3].w;
+    #else
+    float lean = uWP[3].x, gr = uWP[3].y;
+    #endif
+    A = lean * (0.1 * wind + WL) * (0.4 + gr * g) + uWP[4].y * (0.04 + 0.12 * WL) * sin(uTime * (2.0 + 3.5 * wind) + ph);
+  #elif defined(WKF)
+    float per = max(uWP[0].z, 0.5) * mix(0.8, 1.25, w2hash(root.xz + 3.1));
+    A = uWP[5].x * uSpF[4] * (uWP[0].x * WL * (1.0 + uWP[0].w * (g - 0.35)) + uWP[0].y * (0.06 * wind + WL) * sin(uTime * 6.283 / per + ph) * 0.5);
+  #else
+    A = uWP[4].x * (0.1 * wind + WL) * (0.4 + 0.8 * g) + 0.05 * WL * sin(uTime * (1.5 + 2.0 * wind) + ph);
+  #endif
+  wpp.xyz = root + w2bend(wpp.xyz - root, Hs, A, dir);
+#endif
+}
+#else
 float gst = texture2D(tNoise, wpp.xz*0.013 - uWindDir*uTime*0.075).b;
 vGust = gst;
 float sw = sway * uAmp;
@@ -75,6 +178,7 @@ float sw = sway * uAmp;
 vec2 wv = uWindDir * (uWind*(0.25 + 1.5*gst*gst)) + vec2(sin(uTime*1.9 + wpp.x*0.8 + wpp.z*0.35), cos(uTime*1.45 + wpp.z*0.7)) * 0.1 * (0.25 + uWind);
 wpp.xz += wv * sw; wpp.y -= dot(wv,wv) * sw * 0.3;
 #endif
+#endif
 vWp = wpp.xyz; vWN = normal;
 #ifdef CLIFF
 vCl = aCl;
@@ -85,15 +189,22 @@ gl_Position = projectionMatrix * mvPosition;
 
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
+  if (WOPT.v2) {
+    const inst = { grass: ['1.0', 'WKG'], reed: ['1.0', 'WKR'], flower: ['0.45', 'WKB'], bankbush: ['2.0', 'WKB'], forest: ['12.0', 'WKF'], forestfol: ['12.0', 'WKF'] }[key] || (key.startsWith('imp') ? ['14.4', 'WKF'] : null);
+    if (['bark', 'barkT', 'leaf', 'foliage', 'bushfol'].includes(key)) Object.assign(mat.defines, { WIND2: '', TWA: '' });
+    else if (key === 'leafI') Object.assign(mat.defines, { WIND2: '' });
+    else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
+  }
   mat.onBeforeCompile = (sh) => {
     for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
+    if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
-    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` +
+    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
     sh.fragmentShader = `uniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
-      sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
+      (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
         { vec3 fn = normalize(cross(dFdx(vWp), dFdy(vWp))); vec3 vd = normalize(cameraPosition - vWp); diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(fn, vd))); }
       #endif
       #include <alphatest_fragment>`).replace('#include <color_fragment>', `#include <color_fragment>
@@ -208,8 +319,15 @@ export function patch(mat, key, amp = 0, defs = {}) {
           outgoingLight = max(outgoingLight, diffuseColor.rgb * (uAmb * 1.15 + uSunCol * uSunVis * uSunOcc * 0.3)); // underside never goes black
         #endif
         #ifdef GUST
+          #ifdef WIND2
+          outgoingLight *= mix(1.0, 0.86 + 0.32*vGust, clamp(uWP[4].z, 0.0, 2.0));
+          #else
           outgoingLight *= 0.86 + 0.32*vGust;
+          #endif
           outgoingLight *= 1.0 - uWet*0.18;
+        #endif
+        #if defined(WIND2) && defined(LEAFI)
+          outgoingLight *= 1.0 + uWP[2].y * vFl; // the pale underside flashes in the gusts
         #endif
       }
       #include <opaque_fragment>`);

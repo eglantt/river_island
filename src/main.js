@@ -3,7 +3,10 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { U } from './shaders.js';
+import { U, WOPT } from './shaders.js';
+// wind demo page: the same scene with the new wind (wind v2) and a panel of sliders (wind-demo.js)
+const DEMO = globalThis.__WIND_DEMO || null;
+if (DEMO) WOPT.v2 = true;
 import { noiseTextureData, waterNormalData } from './noise.js';
 import { buildWorld, disposeGroup, sm } from './world.js';
 import { createFauna } from './fauna.js';
@@ -35,14 +38,15 @@ const WEATHER = {
   storm: { name: 'Гроза', cover: 1, dark: 0.75, rain: 1, near: 20, far: 750, wind: 0.6, mist: 0.2, storm: 1 },
 };
 // phones: 'Среднее' without live shadows
-const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadows: 0 } : {});
+const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadows: 0 } : {}, DEMO ? { wind2: true } : {});
 const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast', 'partly'], overcast: ['partly', 'rain', 'fog'], fog: ['clear', 'partly'], rain: ['overcast', 'storm', 'partly'], storm: ['rain'] };
 
 // ---------- settings ----------
 const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false };
 let S = Object.assign({}, DEF);
-try { Object.assign(S, JSON.parse(localStorage.getItem('island-settings') || '{}')); } catch (e) { /* storage unavailable */ }
-const save = () => { try { localStorage.setItem('island-settings', JSON.stringify(S)); } catch (e) { /* ignore */ } };
+const SKEY = DEMO ? 'wind-demo-settings' : 'island-settings';
+try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
+const save = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* ignore */ } };
 
 // ---------- renderer ----------
 const canvas = $('gl');
@@ -482,7 +486,7 @@ $('enter').addEventListener('click', () => {
   $('hint').classList.add('on'); setTimeout(() => $('hint').classList.remove('on'), 5500);
 });
 document.addEventListener('visibilitychange', () => audio.suspend(document.hidden));
-if (location.protocol === 'https:' && 'serviceWorker' in navigator && /github\.io$/.test(location.hostname)) { try { navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* not allowed here */ } }
+if (!DEMO && location.protocol === 'https:' && 'serviceWorker' in navigator && /github\.io$/.test(location.hostname)) { try { navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) { /* not allowed here */ } }
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); $('lost').hidden = false; });
 canvas.addEventListener('webglcontextrestored', () => location.reload());
 addEventListener('resize', () => applyRenderQuality());
@@ -492,7 +496,7 @@ const dbs = new THREE.Vector2(); let hintT = 0;
 let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  gameTime += dt; U.uTime.value = gameTime % 3600;
+  gameTime += dt * (DEMO ? DEMO.timeScale : 1); U.uTime.value = (gameTime + (DEMO ? DEMO.tOff : 0)) % 3600;
   if (!S.paused) {
     const prev = S.hour; S.hour += dt * 24 / (S.cycle * 60);
     if (S.hour >= 24) { S.hour -= 24; S.day++; }
@@ -501,6 +505,7 @@ function frame(now) {
   if (window.__island && window.__island.freeze) { /* debug camera */ }
   else if (started || S.mode === 'fly' || freeCam) updatePlayer(dt); else { P.yaw += dt * 0.03; camera.position.copy(P.pos); camera.rotation.set(0.03, P.yaw, 0, 'YXZ'); }
   updateEnv(dt); lightning(dt);
+  if (DEMO) DEMO.tick(dt);
   U.uCam.value.copy(camera.position);
   world.group.children.forEach((o) => { if (o.material && o.material.side === THREE.BackSide) o.position.copy(camera.position); });
   fauna.update(dt, gameTime, Object.assign(env, fenv, { cam: camera.position, yaw: S.mode === 'walk' ? P.yaw + Math.PI / 2 : 0 }));
@@ -552,6 +557,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; } };
+  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));
