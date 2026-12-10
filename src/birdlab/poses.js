@@ -93,7 +93,8 @@ export function normalize(sp, p) {
   q.bill = q.bill || 0;
   for (const k of ['elev', 'fold', 'sweep', 'roll', 'glide', 'dip']) if (q.wing[k] == null) q.wing[k] = 0;
   q.roll = q.roll || 0;
-  q.onGround = q.onGround || 0; q.neckLow = q.neckLow || 0; q.sleek = q.sleek || 0; q.neckScale = q.neckScale || 1; q.neckYaw = q.neckYaw || 0;
+  q.onGround = q.onGround || 0; q.neckLow = q.neckLow || 0; q.sleek = q.sleek || 0; q.neckScale = q.neckScale || 1; q.neckYaw = q.neckYaw || 0; q.preen = q.preen || 0; q.web = q.web || [1, 1]; q.preenSide = q.preenSide || 1; q.nib = q.nib || 0;
+  q.wingL = q.wingL || Object.assign({}, q.wing); q.wingSep = q.wingSep || 0;
   if (q.fluff == null) q.fluff = q.sleek ? 0 : (sp.name === 'duck' ? 1 : 0.4);
   q.fz = q.fz || [sp.legZ, -sp.legZ];
   for (let i = 0; i < 2; i++) if (!q.feet[i]) { q.feet[i] = W_(q, sp.knee[0] - 3, sp.knee[1] - 1); q.toe[i] = q.pitch - 170; q.hid = q.hid || []; q.hid[i] = 1; }

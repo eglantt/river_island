@@ -50,7 +50,24 @@ const groundH = (x) => (x < 1.0 ? 0 : -0.45 * Math.min(1, (x - 1.0) / 1.3) ** 1.
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
   m.receiveShadow = true; scene.add(m);
 }
-const waterMat = new THREE.MeshStandardMaterial({ color: 0x3f7392, transparent: true, opacity: 0.72, roughness: 0.12, metalness: 0.05 });
+const waterMat = new THREE.MeshStandardMaterial({ color: 0x3f7392, transparent: true, opacity: 0.72, roughness: 0.08, metalness: 0.05 });
+const waterU = { uT: { value: 0 } };
+waterMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uT = waterU.uT;
+  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;')
+    .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWP;\nuniform float uT;')
+    .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      // small wind waves: a few travelling sines, their slopes tilt the normal
+      vec2 p = vWP.xz; float t = uT;
+      vec2 g = vec2(0.0);
+      g += 0.030 * vec2(0.9, 0.4) * cos(dot(p, vec2(0.9, 0.4)) * 9.0 + t * 2.3);
+      g += 0.024 * vec2(-0.3, 1.0) * cos(dot(p, vec2(-0.3, 1.0)) * 13.0 + t * 2.9);
+      g += 0.016 * vec2(0.7, -0.7) * cos(dot(p, vec2(0.7, -0.7)) * 23.0 + t * 3.7);
+      g += 0.010 * vec2(-0.8, -0.5) * cos(dot(p, vec2(-0.8, -0.5)) * 41.0 + t * 5.1);
+      normal = normalize(normal + (viewMatrix * vec4(-g.x * 6.0, 0.0, -g.y * 6.0, 0.0)).xyz);`);
+};
+waterMat.customProgramCacheKey = () => 'labwater';
 {
   const g = new THREE.PlaneGeometry(19, 30, 1, 1); g.rotateX(-Math.PI / 2); g.translate(1.0 + 9.5, 0, 0);
   const w = new THREE.Mesh(g, waterMat); w.receiveShadow = true; w.renderOrder = 2; scene.add(w);
@@ -260,16 +277,71 @@ function runAnim(b, dt) {
     let dy = yaw - B.fromYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); yaw = B.fromYaw + dy * e;
   }
   b.cur = pose; b.root.position.copy(pos); b.root.rotation.y = yaw;
-  if (res.splash > 0.05) splashAt(pos, res.splash);
+  if (res.splash > 0.05 && pos.x > 1.05) splashAt(pos, res.splash);
 }
+// ripples: expanding rings on the water (from a swimming bird they add up to a V-wake), foam patches on landing
+const RING_N = 90, ringGeo = new THREE.PlaneGeometry(2, 2); ringGeo.rotateX(-Math.PI / 2);
+const rings = [];
+for (let i = 0; i < RING_N; i++) {
+  const m = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uA: { value: 0 }, uW: { value: 0.12 }, uFoam: { value: 0 } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `varying vec2 vUv; uniform float uA, uW, uFoam;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      void main(){ float r = length(vUv);
+        float ring = smoothstep(1.0, 1.0 - uW, r) * smoothstep(1.0 - 2.5 * uW, 1.0 - uW, r);
+        float foam = uFoam * smoothstep(1.0, 0.2, r) * (0.55 + 0.45 * h(floor(vUv * 18.0)));
+        float a = uA * max(ring, foam); if (a < 0.01) discard;
+        gl_FragColor = vec4(vec3(0.93, 0.97, 1.0), a); }` });
+  const mesh = new THREE.Mesh(ringGeo, m); mesh.visible = false; mesh.renderOrder = 3; scene.add(mesh);
+  rings.push({ mesh, m, t: 1, life: 1, r0: 0, r1: 0, a0: 0, foam: 0 });
+}
+let ringI = 0;
+function ripple(x, z, r0, r1, life, a0, foam = 0, sx = 1) {
+  const R = rings[ringI++ % RING_N];
+  R.mesh.position.set(x, 0.002 + (ringI % 7) * 0.0003, z); R.t = 0; R.life = life; R.r0 = r0; R.r1 = r1; R.a0 = a0; R.foam = foam; R.sx = sx;
+  R.mesh.visible = true;
+}
+function stepRings(dt) {
+  for (const R of rings) {
+    if (!R.mesh.visible) continue;
+    R.t += dt / R.life;
+    if (R.t >= 1) { R.mesh.visible = false; continue; }
+    const e = 1 - (1 - R.t) * (1 - R.t), r = R.r0 + (R.r1 - R.r0) * e;
+    R.mesh.scale.set(r * R.sx, 1, r);
+    R.m.uniforms.uA.value = R.a0 * (1 - R.t) * (1 - R.t);
+    R.m.uniforms.uW.value = R.foam ? 0.2 : 0.035 + 0.03 * (1 - R.t);
+    R.m.uniforms.uFoam.value = R.foam;
+  }
+}
+// per bird: rings while it sits on the water and moves, bow rings when it paddles, impacts when it hits the water
+function waterFx(b, dt) {
+  const p = b.root.position, onWater = p.x > 1.05 && p.y < 0.05;
+  const prev = b.fxPrev || p.clone(); b.fxPrev = p.clone();
+  const v = dt > 0 ? prev.distanceTo(p) / dt : 0;
+  b.fxT = (b.fxT || 0) + dt;
+  if (onWater) {
+    const big = b.kind === 'gull' ? 1.15 : 1;
+    // quiet rings round the body, faster when it swims; spawned along the path they form the wake
+    const every = v > 0.05 ? 0.28 : 1.1;
+    if (b.fxT > every) {
+      b.fxT = 0;
+      const back = new THREE.Vector3(-Math.cos(b.root.rotation.y), 0, Math.sin(b.root.rotation.y)).multiplyScalar(0.12 * big);
+      ripple(p.x + back.x, p.z + back.z, 0.09 * big, (v > 0.05 ? 0.45 : 0.3) * big, v > 0.05 ? 1.8 : 2.6, v > 0.05 ? 0.32 : 0.2);
+    }
+    if (!b.wasOnWater && v > 0.2) { ripple(p.x, p.z, 0.1, 0.9, 2.2, 0.6); ripple(p.x, p.z, 0.08, 0.3, 1.2, 0.55, 1); }
+  }
+  b.wasOnWater = onWater;
+}
+
 // splashes: a small pool of droplets
-const NSPL = 300, splP = new Float32Array(NSPL * 3), splV = new Float32Array(NSPL * 3), splL = new Float32Array(NSPL);
+const NSPL = 700, splP = new Float32Array(NSPL * 3), splV = new Float32Array(NSPL * 3), splL = new Float32Array(NSPL);
 const splG = new THREE.BufferGeometry(); splG.setAttribute('position', new THREE.BufferAttribute(splP, 3).setUsage(THREE.DynamicDrawUsage));
-const splash = new THREE.Points(splG, new THREE.PointsMaterial({ color: 0xe8f4ff, size: 0.012, transparent: true, opacity: 0.85 }));
+const splash = new THREE.Points(splG, new THREE.PointsMaterial({ color: 0xf2f8ff, size: 0.016, transparent: true, opacity: 0.9, depthWrite: false }));
 splash.frustumCulled = false; scene.add(splash);
 let splI = 0;
 function splashAt(p, k) {
-  const n = Math.ceil(6 * k);
+  if (Math.random() < 0.2 * k) ripple(p.x + (Math.random() - 0.5) * 0.15, p.z + (Math.random() - 0.5) * 0.15, 0.04, 0.3, 1.2, 0.45, 0.7);
+  const n = Math.ceil(10 * k);
   for (let i = 0; i < n; i++) {
     const j = splI++ % NSPL, a = Math.random() * Math.PI * 2, r = 0.4 + Math.random();
     splP[j * 3] = p.x + (Math.random() - 0.5) * 0.12; splP[j * 3 + 1] = 0.01; splP[j * 3 + 2] = p.z + (Math.random() - 0.5) * 0.12;
@@ -309,6 +381,9 @@ function frame(now) {
     b.setPose(b.cur);
   }
   stepSplash(adt);
+  waterU.uT.value += dt;
+  if (st.mode === 'anim') for (const k of KINDS) if (birds[k].root.visible) waterFx(birds[k], adt);
+  stepRings(adt);
   if (st.mode === 'anim' && st.follow && !camAnim) {
     const b = birds[st.all ? 'hen' : st.kind];
     const tgt = b.root.position.clone(); tgt.y += 0.12;
@@ -357,7 +432,7 @@ window.__lab = {
       birds[k].anim.bl = 1; }
     stepOnce = o.t || 0; syncUI();
   },
-  advance(sec) { for (let t = 0; t < sec; t += 1 / 30) for (const k of KINDS) if (birds[k].root.visible && birds[k].anim) { runAnim(birds[k], 1 / 30); birds[k].setPose(birds[k].cur); } },
+  advance(sec) { for (let t = 0; t < sec; t += 1 / 30) { for (const k of KINDS) if (birds[k].root.visible && birds[k].anim) { runAnim(birds[k], 1 / 30); birds[k].setPose(birds[k].cur); waterFx(birds[k], 1 / 30); } stepSplash(1 / 30); stepRings(1 / 30); waterU.uT.value += 1 / 30; } },
   look(az, el, d) {
     const b = birds[st.all ? 'hen' : st.kind], t = b.root.position.clone(); t.y += 0.1;
     camera.position.set(t.x + Math.sin(az) * Math.cos(el) * d, t.y + Math.sin(el) * d, t.z + Math.cos(az) * Math.cos(el) * d);

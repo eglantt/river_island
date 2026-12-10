@@ -12,6 +12,7 @@ const add = (p, q) => [p[0] + q[0], p[1] + q[1]];
 const lp = (p, q, t) => [lerp(p[0], q[0], t), lerp(p[1], q[1], t)];
 const rot = (p, a) => { const c = Math.cos(a * D2R), s = Math.sin(a * D2R); return [p[0] * c - p[1] * s, p[0] * s + p[1] * c]; };
 const col = (h) => new THREE.Color(h);
+const blend2 = (a, b, t) => { const o = {}; for (const k in a) o[k] = (k in b) ? a[k] + (b[k] - a[k]) * t : a[k]; return o; };
 
 // ------------------------------------------------------------------ wing in its own plane
 // u — outward along the span, v — forward; angles from +u towards +v.
@@ -565,29 +566,71 @@ export function createBird(kind) {
     const ha = p.head;
     let HC = add(chain[3], v2(ha, sp.headA * 0.45)); HC = add(HC, v2(ha + 90, sp.headB * 0.15));
     const yaw = (p.neckYaw || 0) * D2R;
-    const yawAt = (x, y, z, a) => { const dx = x - N0[0], c = Math.cos(a), s = Math.sin(a); return [N0[0] + dx * c + z * s, y, -dx * s + z * c]; };
-    { const q = yawAt(HC[0], HC[1], 0, yaw); head.position.set(q[0], q[1], q[2]); }
-    head.rotation.order = 'YZX'; head.rotation.set(0, yaw, ha * D2R);
-    billM.rotation.z = (p.bill || 0) * D2R;
-    // tube: Catmull-Rom through [back-extended start, chain..., head centre]
+    const yawAt = (q, a) => { const dx = q[0] - N0[0], c = Math.cos(a), s = Math.sin(a); return [N0[0] + dx * c + q[2] * s, q[1], -dx * s + q[2] * c]; };
+    // the neck as 3D points: [back-extended start, chain..., head centre]
     const back = add(N0, v2(p.neck[0] + 180, lerp(2.5, 4, sp.name === 'duck' ? nl : 0)));
-    const pts = [back, ...chain, HC];
+    let pts = [back, ...chain, HC].map((q) => [q[0], q[1], 0]);
+    const np = pts.length;
+    if (yaw) pts = pts.map((q, i) => yawAt(q, yaw * Math.max(0, (i / (np - 1) - 0.15) / 0.85)));
+    let hYaw = yaw, hPitch = ha;
+    // preening: the neck goes back over the shoulder on the outside of the body, the bill works in the wing
+    const pk = p.preen || 0;
+    if (pk > 0) {
+      const side = (p.preenSide || 1) >= 0 ? 1 : -1, sh0 = sp.shoulder, top = sp.shoulder[1] + 1.5, zf = sp.W / 2 * slz + 0.6;
+      const nib = Math.sin((p.nib || 0) * 9) * 0.8;
+      const loc = [
+        null, null,
+        [sp.neck0[0] + 0.5, sp.neck0[1] + 3.5, 1.5 * side],
+        [sh0[0] + 2.5, top + 3, (zf * 0.6) * side],
+        [sh0[0] - 2, top + 2.2, (zf + 0.8) * side],
+        [sh0[0] - 5 + nib, top + 0.2, (zf + sp.headW + 0.4) * side],
+      ];
+      for (let i = 2; i < np; i++) {
+        const q = loc[Math.min(i, loc.length - 1)], w = tf([q[0], q[1]]);
+        pts[i] = [lerp(pts[i][0], w[0], pk), lerp(pts[i][1], w[1], pk), lerp(pts[i][2], q[2], pk)];
+      }
+      // the head looks along the end of the neck, so the bill never points back through the neck
+      const A2 = pts[np - 2], B2 = pts[np - 1], dx = B2[0] - A2[0], dy = B2[1] - A2[1], dz = B2[2] - A2[2];
+      const tYaw = Math.atan2(-dz, dx), tPitch = Math.atan2(dy, Math.hypot(dx, dz)) / D2R;
+      let dYaw = tYaw - yaw; dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+      hYaw = yaw + dYaw * sm(0, 0.35, pk); hPitch = lerp(ha, tPitch - 35, sm(0, 0.5, pk));
+    }
+    // keep the neck and the head outside the body (pushed out sideways, like the folded wing)
+    const shp = torsoShape(sp), c0 = Math.cos(-pitch * D2R), s0 = Math.sin(-pitch * D2R);
+    const pushOut = (q, rr) => {
+      const x = q[0] - p.pos[0], y = q[1] - p.pos[1], lx = x * c0 - y * s0, ly = x * s0 + y * c0, sc = shp.section(lx);
+      if (!sc) return;
+      const dy = (ly - sc[0] * sl) / (sc[1] * sl + rr);
+      if (Math.abs(dy) >= 1) return;
+      const zs = (sc[2] * slz + rr) * Math.sqrt(1 - dy * dy);
+      if (Math.abs(q[2]) < zs) q[2] = (q[2] >= 0 ? 1 : -1) * zs;
+    };
+    if (pk > 0) { pushOut(pts[np - 1], sp.headW * 0.9); pushOut(pts[np - 2], sp.neckW[2] * 0.45); }
+    const H = pts[np - 1];
+    head.position.set(H[0], H[1], H[2]);
+    head.rotation.order = 'YZX'; head.rotation.set(0, hYaw, hPitch * D2R);
+    billM.rotation.z = (p.bill || 0) * D2R;
+    // tube along a Catmull-Rom curve through the points; ring frame from the tangent
     const nd = sp.name === 'duck' ? nl : 0;   // the duck's neck leaves the breast thin; the gull's head sits on the body
     const radii = [sp.neckW[0] * lerp(0.62, 0.42, nd), sp.neckW[0] * lerp(0.5, 0.4, nd), sp.neckW[1] / 2, sp.neckW[2] / 2, sp.neckW[2] / 2 * 0.95, sp.headB * 0.78].map((v) => v * sl);
-    const segN = pts.length - 1;
+    const segN = np - 1;
     for (let i = 0; i < NRING; i++) {
       const u = i / (NRING - 1) * segN, si = Math.min(segN - 1, Math.floor(u)), t = u - si;
       const p0 = pts[Math.max(0, si - 1)], p1 = pts[si], p2 = pts[si + 1], p3 = pts[Math.min(segN, si + 2)];
       const cr = (c) => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t * t + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t * t * t);
       const crd = (c) => 0.5 * ((-p0[c] + p2[c]) + 2 * (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t + 3 * (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t * t);
-      const cx = cr(0), cy = cr(1);
-      let tx = crd(0), ty = crd(1); const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
-      const r = lerp(radii[si], radii[si + 1], t);
+      const C = [cr(0), cr(1), cr(2)];
+      let T = [crd(0), crd(1), crd(2)]; const tl = Math.hypot(...T) || 1; T = T.map((x) => x / tl);
+      // N = z × T (in the side plane this is the old in-plane normal); fall back to y when T is along z
+      let N = [-T[1], T[0], 0]; let nlen = Math.hypot(N[0], N[1]);
+      if (nlen < 0.2) { N = [T[2], 0, -T[0]]; nlen = Math.hypot(N[0], N[2]) || 1; }
+      N = N.map((x) => x / nlen);
+      const Bv = [T[1] * N[2] - T[2] * N[1], T[2] * N[0] - T[0] * N[2], T[0] * N[1] - T[1] * N[0]];
+      const r = lerp(radii[Math.min(si, radii.length - 1)], radii[Math.min(si + 1, radii.length - 1)], t);
       for (let j = 0; j < NSEG; j++) {
-        const th = j / NSEG * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
+        const th = j / NSEG * Math.PI * 2, c = Math.cos(th) * r, s = Math.sin(th) * r * 0.9;
         const v = (i * NSEG + j) * 3;
-        neckPos[v] = cx + (-ty) * r * c; neckPos[v + 1] = cy + tx * r * c; neckPos[v + 2] = r * 0.9 * s;
-        if (yaw) { const q = yawAt(neckPos[v], neckPos[v + 1], neckPos[v + 2], yaw * Math.max(0, (i / (NRING - 1) - 0.15) / 0.85)); neckPos[v] = q[0]; neckPos[v + 2] = q[2]; }
+        neckPos[v] = C[0] + N[0] * c + Bv[0] * s; neckPos[v + 1] = C[1] + N[1] * c + Bv[1] * s; neckPos[v + 2] = C[2] + N[2] * c + Bv[2] * s;
       }
     }
     neckG.attributes.position.needsUpdate = true; neckG.computeVertexNormals(); neckG.computeBoundingSphere();
@@ -624,7 +667,7 @@ export function createBird(kind) {
     const sh = sp.shoulder;
     const wingOut = [];
     for (const W of wings) {
-      const wpar = (W.left && p.far) ? Object.assign({}, p.wing, p.far) : p.wing;
+      const wpar = (W.left && p.wingSep && p.wingL) ? blend2(p.wing, p.wingL, p.wingSep) : p.wing;
       const tuck = sm(20, sp.tuck.elev, wpar.elev) * sm(0.6, 1, wpar.fold);
       const z = sp.W * lerp(0.30, sp.tuck.z, tuck) * (W.left ? -1 : 1);
       const sh3 = [sh[0], sh[1] * sl - 1.6 * tuck, z * slz];
@@ -654,7 +697,7 @@ export function createBird(kind) {
       placeCyl(L.shin, [M[0], M[1], zm], [A[0], A[1], za], sp.legw * 0.55);
       placeCyl(L.tars, [A[0], A[1], za], [Fr[0], Fr[1], fz], sp.legw * 0.45, sp.legw * 0.35);
       L.ank.position.set(A[0], A[1], za); L.ank.scale.setScalar(sp.legw * 0.55);
-      L.foot.position.set(Fr[0], Fr[1], fz); L.foot.rotation.set(0, 0, toe * D2R);
+      L.foot.position.set(Fr[0], Fr[1], fz); L.foot.rotation.set(0, 0, toe * D2R); L.foot.scale.set(1, 1, p.web ? p.web[li] : 1);
       legOut.push({ K, A, F: Fr, toe, z: kz, za, fz });
     });
     // ---- skeleton overlay (root-local)
