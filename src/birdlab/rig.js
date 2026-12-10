@@ -220,6 +220,7 @@ function torsoShape(sp) {
 }
 
 function torsoGeometry(sp, kind) {
+  const sag = !!sp.sag, sagPos = [];
   const { x0, x1, section } = torsoShape(sp);
   const NX = 40, NR = 24;
   const pal = palette(kind);
@@ -232,12 +233,17 @@ function torsoGeometry(sp, kind) {
     for (let j = 0; j < NR; j++) {
       const th = j / NR * Math.PI * 2, sn = Math.sin(th);
       const y = mid + ry * (sn > 0 ? Math.pow(sn, 0.8) : sn);   // flatter back
+      if (sag) {
+        // belly sags when the bird is at rest: flatter underline back to the tail, chest front kept
+        const w = Math.max(0, -sn) * sm(-21, -12, x) * (1 - sm(4, 13, x));
+        sagPos.push(0, -w * sp.sag, 0);
+      }
       const z = rz * Math.cos(th);
       pos.push(x, y, z);
       c.set(pal.body);
       if (kind === 'drake') {
         if (y < mid - ry * 0.35) c.set(pal.belly);
-        if (((x - 15.5) / 6.5) ** 2 + ((y - 1) / 9.5) ** 2 < 1) c.set(pal.breast);
+        if (x > 8.5 + 6 * Math.pow(Math.abs(Math.cos(th)), 2) && y > mid - ry * 0.7) c.set(pal.breast);
         if (x < -11.8) c.set(pal.rear); else if (x < -11.0) c.set(0xf0eee8);
         if (y > mid + ry * 0.6 && x > -11) c.set(pal.back);
       } else if (kind === 'hen') {
@@ -258,6 +264,11 @@ function torsoGeometry(sp, kind) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3));
   g.setIndex(idx); g.computeVertexNormals();
+  if (sag) {
+    const P = g.attributes.position.array, M = new Float32Array(P.length);
+    for (let i = 0; i < P.length; i++) M[i] = P[i] + sagPos[i];
+    g.morphAttributes.position = [new THREE.Float32BufferAttribute(M, 3)];
+  }
   return g;
 }
 
@@ -355,7 +366,7 @@ function legIK(K, F, lt, la) {
 // ------------------------------------------------------------------ the bird
 export function createBird(kind) {
   const sp = SPECIES[kind], pal = palette(kind);
-  const root = new THREE.Group(); root.scale.setScalar(0.01);
+  const root = new THREE.Group(); root.scale.setScalar(0.01 * (sp.k || 1)); root.rotation.order = 'YXZ';   // yaw (set by the lab) outside the body roll
   const torsoG = new THREE.Group(); root.add(torsoG);
   const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
   const torso = new THREE.Mesh(torsoGeometry(sp, kind), bodyMat); torso.castShadow = true; torsoG.add(torso);
@@ -428,6 +439,10 @@ export function createBird(kind) {
   for (let j = 0; j < sp.tailN; j++) {
     const [up, un, segs] = featherColors(kind, 'R', j);
     tail.add({ q: 'R' + j, rows: cardRows(PROF_S, up, un, segs) });
+  }
+  for (let j = 0; j < 10; j++) {                       // 5 upper + 5 under tail coverts
+    const [up, un] = featherColors(kind, 'TC', j);
+    tail.add({ q: 'TC' + j, up: new THREE.Vector3(0, j < 5 ? 1 : -1, 0), rows: cardRows(PROF_S, up, un, []) });
   }
   torsoG.add(tail.build(cardMat));
   // drake curls
@@ -544,16 +559,21 @@ export function createBird(kind) {
     const nl = p.neckLow || 0, sl = 1 - 0.1 * (p.sleek || 0) + 0.1 * (p.fluff || 0), slz = 1 - 0.12 * (p.sleek || 0) + 0.08 * (p.fluff || 0);
     const N0 = tf([lerp(sp.neck0[0], sp.neck0f[0], nl), lerp(sp.neck0[1], sp.neck0f[1], nl) * (nl ? 1 : 1)]);
     torso.scale.set(1, sl, slz);
+    if (torso.morphTargetInfluences) torso.morphTargetInfluences[0] = Math.min(1, (p.fluff || 0) / (sp.name === 'duck' ? 1 : 0.4));
     const chain = [N0];
     sp.neckL.forEach((L, i) => chain.push(add(chain[chain.length - 1], v2(p.neck[i], L * (p.neckScale || 1)))));
     const ha = p.head;
     let HC = add(chain[3], v2(ha, sp.headA * 0.45)); HC = add(HC, v2(ha + 90, sp.headB * 0.15));
-    head.position.set(HC[0], HC[1], 0); head.rotation.z = ha * D2R;
+    const yaw = (p.neckYaw || 0) * D2R;
+    const yawAt = (x, y, z, a) => { const dx = x - N0[0], c = Math.cos(a), s = Math.sin(a); return [N0[0] + dx * c + z * s, y, -dx * s + z * c]; };
+    { const q = yawAt(HC[0], HC[1], 0, yaw); head.position.set(q[0], q[1], q[2]); }
+    head.rotation.order = 'YZX'; head.rotation.set(0, yaw, ha * D2R);
     billM.rotation.z = (p.bill || 0) * D2R;
     // tube: Catmull-Rom through [back-extended start, chain..., head centre]
-    const back = add(N0, v2(p.neck[0] + 180, 2.5));
+    const back = add(N0, v2(p.neck[0] + 180, lerp(2.5, 4, sp.name === 'duck' ? nl : 0)));
     const pts = [back, ...chain, HC];
-    const radii = [sp.neckW[0] * 0.62, sp.neckW[0] / 2, sp.neckW[1] / 2, sp.neckW[2] / 2, sp.neckW[2] / 2 * 0.95, sp.headB * 0.78].map((v) => v * sl);
+    const nd = sp.name === 'duck' ? nl : 0;   // the duck's neck leaves the breast thin; the gull's head sits on the body
+    const radii = [sp.neckW[0] * lerp(0.62, 0.42, nd), sp.neckW[0] * lerp(0.5, 0.4, nd), sp.neckW[1] / 2, sp.neckW[2] / 2, sp.neckW[2] / 2 * 0.95, sp.headB * 0.78].map((v) => v * sl);
     const segN = pts.length - 1;
     for (let i = 0; i < NRING; i++) {
       const u = i / (NRING - 1) * segN, si = Math.min(segN - 1, Math.floor(u)), t = u - si;
@@ -567,12 +587,13 @@ export function createBird(kind) {
         const th = j / NSEG * Math.PI * 2, c = Math.cos(th), s = Math.sin(th);
         const v = (i * NSEG + j) * 3;
         neckPos[v] = cx + (-ty) * r * c; neckPos[v + 1] = cy + tx * r * c; neckPos[v + 2] = r * 0.9 * s;
+        if (yaw) { const q = yawAt(neckPos[v], neckPos[v + 1], neckPos[v + 2], yaw * Math.max(0, (i / (NRING - 1) - 0.15) / 0.85)); neckPos[v] = q[0]; neckPos[v + 2] = q[2]; }
       }
     }
     neckG.attributes.position.needsUpdate = true; neckG.computeVertexNormals(); neckG.computeBoundingSphere();
     // ---- tail
     {
-      const ta = (p.tail || 0) * D2R, fan = p.tailFan == null ? 0.15 : p.tailFan;
+      const ta = -(p.tail || 0) * D2R, fan = p.tailFan == null ? 0.15 : p.tailFan;   // pose: + up, - down
       const half = lerp(10, 62, fan) * D2R, n = sp.tailN;
       const tb = sp.tailB;
       const ct = Math.cos(ta), st = Math.sin(ta);
@@ -586,8 +607,18 @@ export function createBird(kind) {
         const nn = [Math.sin(a) * ct, Math.sin(a) * st, Math.cos(a)];
         const A = [tb[0], tb[1], k * sp.W * 0.12];
         const L = sp.tailL * (sp.name === 'duck' ? 1 - 0.28 * k * k : 1 - 0.04 * Math.abs(k));
-        writeCard(tail, tail.cards[j], A, d, nn, nrm, L, sp.tailW / n * 2.1, PROF_S, layer * 0.06);
+        const cup = -0.6 * fan * k * k;                 // outer feathers a little lower: the open fan is cupped
+        writeCard(tail, tail.cards[j], [A[0] + nrm[0] * cup, A[1] + nrm[1] * cup, A[2]], d, nn, nrm, L, sp.tailW / n * 2.1, PROF_S, layer * 0.06);
       });
+      // coverts over and under the base: the tail grows out of the body instead of sticking out of a point
+      const nc = tail.cards.length - n, h = nc / 2, tb2 = sp.tailB, ta2 = ta * 0.55, c2 = Math.cos(ta2), s2 = Math.sin(ta2);
+      for (let i = 0; i < nc; i++) {
+        const up = i < h ? 1 : -1, k = ((i % h) / Math.max(1, h - 1)) * 2 - 1, a = k * lerp(7, 26, fan) * D2R;
+        const d = [-Math.cos(a) * c2, -Math.cos(a) * s2, Math.sin(a)], nn = [Math.sin(a) * c2, Math.sin(a) * s2, Math.cos(a)];
+        const nr = [-s2 * up, c2 * up, 0];
+        const A = [tb2[0] + 4.5, tb2[1] + up * (sp.name === 'duck' ? 1.2 : 1.0), k * sp.W * 0.08];
+        writeCard(tail, tail.cards[n + i], A, d, nn, nr, sp.tailL * 0.42 + 4 - 1.5 * Math.abs(k), sp.tailW / h * 1.15, PROF_S, 0.2 + (h - Math.abs(k)) * 0.05);
+      }
     }
     // ---- wings
     const sh = sp.shoulder;
@@ -607,18 +638,24 @@ export function createBird(kind) {
     [0, 1].forEach((li) => {
       let F = p.feet[li], toe = p.toe[li];
       if (!F) { F = tf([sp.knee[0] - 3, sp.knee[1] - 1]); toe = pitch - 170; }
+      if (p.onGround && F[1] < 0.5) F = [F[0], F[1] + sp.legw * 0.5];   // the foot rests on the ground, not its centre line
       const [A, Fr] = legIK(K, F, sp.tib, sp.tar);
+      if (p.onGround && Fr[1] >= -0.01) {               // on land the toes never go into the ground
+        const lim = -Math.asin(Math.min(1, Math.max(0, Fr[1]) / (sp.toe * 1.02))) / D2R;
+        if (Math.cos(toe * D2R) > 0) toe = Math.max(toe, lim); else toe = Math.min(toe, 180 - lim);
+      }
       const z = sp.legZ * (li === 0 ? 1 : -1);
-      const fz = p.fz ? p.fz[li] : z, za = lerp(z, fz, 0.6);
+      // one-leg stance: the knee comes in under the body (thigh hidden), so the visible leg stays vertical
+      const fz = p.fz ? p.fz[li] : z, kz = p.fz ? lerp(z, fz, 0.9) : z, za = fz;
       const L = legs[li];
       const bare = sp.name === 'gull' ? 0.62 : 0.85;
-      const M = lp(K, A, bare), zm = lerp(z, za, bare);
-      placeCyl(L.thigh, [K[0], K[1], z], [M[0], M[1], zm], sp.legw * 0.95);
+      const M = lp(K, A, bare), zm = lerp(kz, za, bare);
+      placeCyl(L.thigh, [K[0], K[1], kz], [M[0], M[1], zm], sp.legw * 0.95);
       placeCyl(L.shin, [M[0], M[1], zm], [A[0], A[1], za], sp.legw * 0.55);
       placeCyl(L.tars, [A[0], A[1], za], [Fr[0], Fr[1], fz], sp.legw * 0.45, sp.legw * 0.35);
       L.ank.position.set(A[0], A[1], za); L.ank.scale.setScalar(sp.legw * 0.55);
       L.foot.position.set(Fr[0], Fr[1], fz); L.foot.rotation.set(0, 0, toe * D2R);
-      legOut.push({ K, A, F: Fr, toe, z, za, fz });
+      legOut.push({ K, A, F: Fr, toe, z: kz, za, fz });
     });
     // ---- skeleton overlay (root-local)
     skelSeg.length = 0; skelJ.length = 0;

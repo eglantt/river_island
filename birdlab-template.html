@@ -15,7 +15,10 @@ html,body{height:100%;overflow:hidden;background:#b9d3e6;color:var(--ink);font:1
 .grp{display:flex;flex-wrap:wrap;gap:6px}
 .grp button,#play{font:600 13px Nunito,system-ui,sans-serif;color:var(--ink);background:rgba(243,236,217,.07);border:1px solid var(--line);border-radius:10px;padding:7px 10px;cursor:pointer}
 .grp button.on{background:rgba(255,207,122,.28);border-color:var(--gold)}
-#play{width:100%;margin-top:8px}
+#play,.wide{width:100%;margin-top:8px;font:600 13px Nunito,system-ui,sans-serif;color:var(--ink);background:rgba(243,236,217,.07);border:1px solid var(--line);border-radius:10px;padding:7px 10px;cursor:pointer}
+.wide.on{background:rgba(255,207,122,.28);border-color:var(--gold)}
+.sl{margin:6px 0}.sl label{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}.sl input{width:100%}
+#build{width:100%;margin-top:4px;background:rgba(0,0,0,.25);color:var(--ink);border:1px solid var(--line);border-radius:8px;font:11px ui-monospace,monospace;padding:6px;resize:vertical}
 .row{display:flex;align-items:center;gap:10px}
 .row input{flex:1}
 #foldv{width:38px;text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
@@ -36,11 +39,24 @@ html,body{height:100%;overflow:hidden;background:#b9d3e6;color:var(--ink);font:1
 <button id="hide" title="Панель">☰</button>
 <div id="panel">
   <h3>Птица</h3><div class="grp" id="kinds"></div>
+  <h3>Режим</h3><div class="grp" id="modes"></div>
+  <div id="posePanel">
   <h3>Поза</h3><div class="grp" id="poses"></div>
   <h3>Складывание крыла (лист 2)</h3>
   <div class="row"><input id="fold" type="range" min="0" max="1" step="0.01" value="0"><span id="foldv">—</span></div>
   <button id="play">Проиграть складывание</button>
   <div class="note">0 — крылья подняты и раскрыты, 0,5 — «Z» над спиной, 1 — прижаты к боку.</div>
+  </div>
+  <div id="animPanel" hidden>
+  <h3>Анимация</h3><div class="grp" id="acts"></div>
+  <button id="scen" class="wide">Полный сценарий</button>
+  <h3>Время</h3><div class="grp" id="speeds"></div>
+  <div class="note" id="tinfo"></div>
+  <h3>Бегунки</h3><div id="sliders"></div>
+  <h3>Сборка</h3>
+  <textarea id="build" rows="5" readonly></textarea>
+  <div class="grp"><button id="copy">Копировать</button><button id="reset">Сбросить</button></div>
+  </div>
   <h3>Вид</h3><div class="grp" id="views"></div>
   <div class="note">Крутить — палец или мышь, приближать — щипок или колесо, сдвигать — два пальца или правая кнопка.</div>
   <h3>Показать</h3><div class="grp" id="shows"></div>

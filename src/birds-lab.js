@@ -5,12 +5,17 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createBird } from './birdlab/rig.js';
 import { POSES, getPose, foldPose, normalize, blend } from './birdlab/poses.js';
 import { SPECIES } from './birdlab/spec.js';
+import { ACTIONS, ACTION_ORDER, SCENARIO, ANIM_DEF, ANIM_SLIDERS } from './birdlab/actions.js';
 
 const KEY = 'birds-lab-settings';
-const st = { kind: 'drake', pose: 'stand', view: 'side', skel: false, grid: true, fold: null, all: false };
+const st = { kind: 'drake', pose: 'stand', view: 'side', skel: false, grid: true, fold: null, all: false, mode: 'poses', act: 'idle', speedK: 1, follow: true };
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* ignore */ }
 st.fold = null;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ kind: st.kind, pose: st.pose, view: st.view, skel: st.skel, grid: st.grid, all: st.all })); } catch (e) { /* ignore */ } };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ kind: st.kind, pose: st.pose, view: st.view, skel: st.skel, grid: st.grid, all: st.all, mode: st.mode, act: st.act, speedK: st.speedK, follow: st.follow })); } catch (e) { /* ignore */ } };
+const PKEY = 'birds-lab-anim';
+let P = Object.assign({}, ANIM_DEF);
+try { const s = JSON.parse(localStorage.getItem(PKEY) || 'null'); if (s && s.params) Object.assign(P, s.params); } catch (e) { /* ignore */ }
+const saveP = () => { try { localStorage.setItem(PKEY, JSON.stringify({ params: P })); } catch (e) { /* ignore */ } };
 
 // ---------------------------------------------------------------- renderer, scene
 const canvas = document.getElementById('gl');
@@ -36,7 +41,7 @@ const groundH = (x) => (x < 1.0 ? 0 : -0.45 * Math.min(1, (x - 1.0) / 1.3) ** 1.
   const g = new THREE.PlaneGeometry(40, 30, 200, 6); g.rotateX(-Math.PI / 2);
   const p = g.attributes.position, cs = [], c = new THREE.Color();
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), z = p.getZ(i), h = groundH(x) + 0.004 * Math.sin(x * 9 + z * 3) * (x < 1 ? 1 : 0);
+    const x = p.getX(i), h = groundH(x);
     p.setY(i, h);
     c.set(x < 0.9 ? 0xd9c49a : 0xa9926b); if (x > 1.6) c.set(0x6f6450);
     cs.push(c.r, c.g, c.b);
@@ -64,6 +69,7 @@ const KINDS = ['drake', 'hen', 'gull'];
 const birds = {};
 for (const k of KINDS) {
   const b = createBird(k);
+  b.kind = k; b.anim = null;
   b.cur = null; b.from = null; b.to = null; b.t = 1; b.pos = new THREE.Vector3(); b.posFrom = new THREE.Vector3(); b.posTo = new THREE.Vector3();
   scene.add(b.root); birds[k] = b;
 }
@@ -127,12 +133,34 @@ function button(parent, label, on, cls) { const b = document.createElement('butt
 const ui = { kinds: {}, poses: {}, views: {} };
 {
   const kp = $('kinds');
-  [['drake', 'Селезень'], ['hen', 'Утка'], ['gull', 'Чайка']].forEach(([k, n]) => { ui.kinds[k] = button(kp, n, () => { st.kind = k; st.all = false; retarget(false); setView(st.view); }); });
-  ui.all = button(kp, 'Все три', () => { st.all = !st.all; retarget(false); setView(st.view); });
+  [['drake', 'Селезень'], ['hen', 'Утка'], ['gull', 'Чайка']].forEach(([k, n]) => { ui.kinds[k] = button(kp, n, () => { st.kind = k; st.all = false; retarget(false); for (const q of KINDS) birds[q].anim = null; setView(st.view); }); });
+  ui.all = button(kp, 'Все три', () => { st.all = !st.all; retarget(false); for (const k of KINDS) birds[k].anim = null; setView(st.view); });
   const pp = $('poses');
   for (const id in POSES) ui.poses[id] = button(pp, POSES[id].name, () => { st.pose = id; st.fold = null; $('fold').value = 0; retarget(false); setView(st.view); });
   const vp = $('views');
   [['side', 'Сбоку'], ['front', 'Спереди'], ['back', 'Сзади'], ['top', 'Сверху'], ['bottom', 'Снизу'], ['q34', '3/4']].forEach(([v, n]) => { ui.views[v] = button(vp, n, () => setView(v)); });
+  ui.modes = {};
+  [['poses', 'Позы'], ['anim', 'Анимации']].forEach(([m, n]) => { ui.modes[m] = button($('modes'), n, () => setMode(m)); });
+  ui.acts = {};
+  for (const id of ACTION_ORDER) ui.acts[id] = button($('acts'), ACTIONS[id].name, () => { st.act = id; scen = false; for (const k of KINDS) if (birds[k].root.visible) startAnim(k, id, true); animCamera(id); save(); syncUI(); });
+  $('scen').onclick = () => { scen = true; for (const k of KINDS) if (birds[k].root.visible) startScenario(k); animCamera('fly'); syncUI(); };
+  ui.speeds = {};
+  [[0.1, '×0,1'], [0.25, '×0,25'], [0.5, '×0,5'], [1, '×1']].forEach(([v, n]) => { ui.speeds[v] = button($('speeds'), n, () => { st.speedK = v; save(); syncUI(); }); });
+  ui.pause = button($('speeds'), 'Пауза', () => { paused = !paused; syncUI(); });
+  button($('speeds'), 'Шаг', () => { paused = true; stepOnce = 1 / 30; syncUI(); });
+  ui.follow = button($('shows'), 'Камера следит', () => { st.follow = !st.follow; save(); syncUI(); });
+  // sliders + build box
+  for (const [key, label, mn, mx, stp] of ANIM_SLIDERS) {
+    const d = document.createElement('div'); d.className = 'sl';
+    d.innerHTML = '<label><span>' + label + '</span><b></b></label><input type="range" min="' + mn + '" max="' + mx + '" step="' + stp + '">';
+    const inp = d.querySelector('input'), val = d.querySelector('b');
+    inp.value = P[key]; val.textContent = (+P[key]).toFixed(2);
+    inp.oninput = () => { P[key] = +inp.value; val.textContent = (+inp.value).toFixed(2); saveP(); writeBuild(); };
+    ui['sl_' + key] = { inp, val };
+    $('sliders').appendChild(d);
+  }
+  $('copy').onclick = () => { const t = $('build'); t.select(); try { navigator.clipboard.writeText(t.value); } catch (e) { document.execCommand('copy'); } };
+  $('reset').onclick = () => { P = Object.assign({}, ANIM_DEF); for (const [key] of ANIM_SLIDERS) { ui['sl_' + key].inp.value = P[key]; ui['sl_' + key].val.textContent = (+P[key]).toFixed(2); } saveP(); writeBuild(); };
   ui.skel = button($('shows'), 'Скелет', () => { st.skel = !st.skel; retarget(true); });
   ui.grid = button($('shows'), 'Сетка 5 см', () => { st.grid = !st.grid; retarget(true); });
   $('fold').oninput = (e) => { playing = false; st.fold = +e.target.value; $('foldv').textContent = st.fold.toFixed(2); retarget(true); };
@@ -140,6 +168,25 @@ const ui = { kinds: {}, poses: {}, views: {} };
   $('hide').onclick = () => document.body.classList.toggle('nopanel');
 }
 let playing = false, playT = 0;
+function writeBuild() { const o = {}; for (const [k] of ANIM_SLIDERS) o[k] = +(+P[k]).toFixed(3); document.getElementById('build').value = JSON.stringify(o); }
+// camera for animations: keep the viewing direction, step back far enough for the action
+function animCamera(id) {
+  const k = st.all ? 'hen' : st.kind, b = birds[k];
+  const o = b.anim ? b.anim.o : ORIG.land;
+  const far = scen || ['fly', 'takeoffWater', 'takeoffGround', 'landWater', 'landGround'].includes(id);
+  const d = (far ? 3.2 : 1.9) * (st.all ? 1.4 : 1) * (st.kind === 'gull' ? 1.2 : 1);
+  const dir = camera.position.clone().sub(controls.target); if (dir.lengthSq() < 1e-6) dir.set(0, 0.2, 1);
+  dir.normalize(); if (dir.y < 0.12) { dir.y = 0.12; dir.normalize(); }
+  const tgt = new THREE.Vector3(o.x, o.y + 0.15, o.z);
+  camAnim = { p0: camera.position.clone(), p1: tgt.clone().addScaledVector(dir, d), t0: controls.target.clone(), t1: tgt, t: 0 };
+}
+function setMode(m) {
+  st.mode = m; save();
+  for (const k of KINDS) birds[k].anim = null;
+  if (m === 'poses') { retarget(false); setView(st.view); }
+  else { for (const k of KINDS) if (birds[k].root.visible) startAnim(k, st.act, true); animCamera(st.act); }
+  syncUI();
+}
 function syncUI() {
   for (const k in ui.kinds) ui.kinds[k].classList.toggle('on', !st.all && st.kind === k);
   ui.all.classList.toggle('on', st.all);
@@ -147,6 +194,12 @@ function syncUI() {
   for (const v in ui.views) ui.views[v].classList.toggle('on', st.view === v);
   ui.skel.classList.toggle('on', st.skel); ui.grid.classList.toggle('on', st.grid);
   $('play').textContent = playing ? 'Стоп' : 'Проиграть складывание';
+  for (const m in ui.modes) ui.modes[m].classList.toggle('on', st.mode === m);
+  $('posePanel').hidden = st.mode !== 'poses'; $('animPanel').hidden = st.mode !== 'anim';
+  for (const id in ui.acts) ui.acts[id].classList.toggle('on', !scen && st.act === id);
+  $('scen').classList.toggle('on', scen);
+  for (const v in ui.speeds) ui.speeds[v].classList.toggle('on', +v === st.speedK);
+  ui.pause.classList.toggle('on', paused); ui.follow.classList.toggle('on', st.follow);
   if (st.fold == null) $('foldv').textContent = '—';
 }
 
@@ -156,7 +209,82 @@ function resize() {
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize); resize();
-retarget(true); setView(st.view, true);
+retarget(true); setView(st.view, true); writeBuild();
+
+// ---------------------------------------------------------------- animation runtime
+const ORIG = {
+  land: { x: -0.9, y: 0, z: 0, yaw: 0 }, water: { x: 3.0, y: 0, z: 0, yaw: 0 }, air: { x: -0.8, y: 0.9, z: 0.75, yaw: 0 },
+  landWater: { x: 3.0, y: 0, z: 0, yaw: 0 }, landGround: { x: -0.6, y: 0, z: 0, yaw: 0 }, scen: { x: -2.2, y: 0, z: 0, yaw: 0 },
+};
+let paused = false, stepOnce = 0, scen = false;
+function startAnim(k, id, keepFrom) {
+  const b = birds[k], i = KINDS.indexOf(k), off = st.all ? (i - 1) * 0.7 : 0;
+  const o = Object.assign({}, ORIG[id === 'landWater' || id === 'landGround' ? id : ACTIONS[id].where]);
+  o.z += off;
+  b.anim = { id, t: st.all ? i * 0.37 : 0, o, si: -1, bl: keepFrom ? 0 : 1, from: keepFrom ? b.cur : null, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
+}
+function startScenario(k) {
+  const b = birds[k], i = KINDS.indexOf(k);
+  const o = Object.assign({}, ORIG.scen); o.z += st.all ? (i - 1) * 0.7 : 0;
+  b.anim = { id: SCENARIO[0].id, t: 0, o, si: 0, bl: 0, from: b.cur, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
+}
+function nextScenarioStep(b, res) {
+  b.anim.si = (b.anim.si + 1) % SCENARIO.length;
+  const step = SCENARIO[b.anim.si];
+  let o;
+  if (b.anim.si === 0) { const i = KINDS.indexOf(b.kind); o = Object.assign({}, ORIG.scen); o.z += st.all ? (i - 1) * 0.7 : 0; }
+  else {
+    o = { x: res.pos[0], y: res.pos[1], z: res.pos[2], yaw: res.yaw, straight: !!step.straight };
+    if (step.id === 'landWater' || step.id === 'landGround') {   // the landing's origin is its touch-down point ahead
+      o = { x: o.x + 2.6 * Math.cos(o.yaw), y: 0, z: o.z - 2.6 * Math.sin(o.yaw), yaw: o.yaw };
+    }
+    if (ACTIONS[step.id].where !== 'air' && step.id !== 'landWater' && step.id !== 'landGround') o.y = 0;
+  }
+  b.anim = { id: step.id, t: 0, o, si: b.anim.si, bl: 0, from: b.cur, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
+}
+function animStepDur(b) { const s = b.anim.si >= 0 ? SCENARIO[b.anim.si] : null; return (s && s.dur) || ACTIONS[b.anim.id].dur; }
+function runAnim(b, dt) {
+  const A = b.anim, act = ACTIONS[A.id];
+  A.t += dt;
+  let res = act.f(b.kind, P, A.t, A.o);
+  if (A.t >= animStepDur(b)) {
+    if (A.si >= 0) { nextScenarioStep(b, res); res = ACTIONS[b.anim.id].f(b.kind, P, 0, b.anim.o); }
+    else if (!act.loop) { A.t = 0; A.bl = 0; A.from = b.cur; A.fromPos = b.root.position.clone(); A.fromYaw = b.root.rotation.y; res = act.f(b.kind, P, 0, A.o); }
+    else A.t -= act.dur;
+  }
+  const B = b.anim;
+  let pose = normalize(b.sp, res.p), pos = new THREE.Vector3(...res.pos), yaw = res.yaw;
+  if (B.bl < 1 && B.from) {
+    B.bl = Math.min(1, B.bl + dt / 0.45); const e = ease(B.bl);
+    pose = blend(B.from, pose, e); pos.lerpVectors(B.fromPos, pos, e);
+    let dy = yaw - B.fromYaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); yaw = B.fromYaw + dy * e;
+  }
+  b.cur = pose; b.root.position.copy(pos); b.root.rotation.y = yaw;
+  if (res.splash > 0.05) splashAt(pos, res.splash);
+}
+// splashes: a small pool of droplets
+const NSPL = 300, splP = new Float32Array(NSPL * 3), splV = new Float32Array(NSPL * 3), splL = new Float32Array(NSPL);
+const splG = new THREE.BufferGeometry(); splG.setAttribute('position', new THREE.BufferAttribute(splP, 3).setUsage(THREE.DynamicDrawUsage));
+const splash = new THREE.Points(splG, new THREE.PointsMaterial({ color: 0xe8f4ff, size: 0.012, transparent: true, opacity: 0.85 }));
+splash.frustumCulled = false; scene.add(splash);
+let splI = 0;
+function splashAt(p, k) {
+  const n = Math.ceil(6 * k);
+  for (let i = 0; i < n; i++) {
+    const j = splI++ % NSPL, a = Math.random() * Math.PI * 2, r = 0.4 + Math.random();
+    splP[j * 3] = p.x + (Math.random() - 0.5) * 0.12; splP[j * 3 + 1] = 0.01; splP[j * 3 + 2] = p.z + (Math.random() - 0.5) * 0.12;
+    splV[j * 3] = Math.cos(a) * r * 0.6; splV[j * 3 + 1] = 0.8 + Math.random() * 1.2; splV[j * 3 + 2] = Math.sin(a) * r * 0.6; splL[j] = 1;
+  }
+}
+function stepSplash(dt) {
+  for (let j = 0; j < NSPL; j++) {
+    if (splL[j] <= 0) { splP[j * 3 + 1] = -10; continue; }
+    splV[j * 3 + 1] -= 9.8 * dt;
+    splP[j * 3] += splV[j * 3] * dt; splP[j * 3 + 1] += splV[j * 3 + 1] * dt; splP[j * 3 + 2] += splV[j * 3 + 2] * dt;
+    if (splP[j * 3 + 1] < 0) splL[j] = 0;
+  }
+  splG.attributes.position.needsUpdate = true;
+}
 
 let last = performance.now(), fpsT = 0, fpsN = 0;
 function frame(now) {
@@ -167,12 +295,29 @@ function frame(now) {
     retarget(true);
     if (playT >= 1.25) { playing = false; syncUI(); }
   }
+  const adt = st.mode === 'anim' ? (paused ? stepOnce : dt * st.speedK) : 0; stepOnce = 0;
   for (const k of KINDS) {
     const b = birds[k];
     if (!b.root.visible) continue;
-    if (b.t < 1) { b.t = Math.min(1, b.t + dt / 0.8); const e = ease(b.t); b.cur = blend(b.from, b.to, e); b.pos.lerpVectors(b.posFrom, b.posTo, e); }
-    b.root.position.copy(b.pos);
+    if (st.mode === 'anim') {
+      if (!b.anim) startAnim(k, st.act, true);
+      runAnim(b, adt);
+    } else {
+      if (b.t < 1) { b.t = Math.min(1, b.t + dt / 0.8); const e = ease(b.t); b.cur = blend(b.from, b.to, e); b.pos.lerpVectors(b.posFrom, b.posTo, e); }
+      b.root.position.copy(b.pos); b.root.rotation.y = 0;
+    }
     b.setPose(b.cur);
+  }
+  stepSplash(adt);
+  if (st.mode === 'anim' && st.follow && !camAnim) {
+    const b = birds[st.all ? 'hen' : st.kind];
+    const tgt = b.root.position.clone(); tgt.y += 0.12;
+    const d = tgt.sub(controls.target).multiplyScalar(Math.min(1, dt * 4));
+    controls.target.add(d); camera.position.add(d);
+  }
+  if (st.mode === 'anim') {
+    const b = birds[st.all ? 'hen' : st.kind];
+    if (b.anim) $('tinfo').textContent = (b.anim.si >= 0 ? 'Сценарий: ' : '') + ACTIONS[b.anim.id].name + ' — ' + b.anim.t.toFixed(2) + ' с' + (paused ? ' (пауза)' : '');
   }
   if (camAnim) {
     camAnim.t = Math.min(1, camAnim.t + dt / 0.7); const e = ease(camAnim.t);
@@ -204,4 +349,19 @@ window.__lab = {
     controls.target.copy(t);
   },
   birds, renderer, scene, camera,
+  anim(o) {   // {kind, act, t, scenario, follow}
+    if (o.kind) { st.kind = o.kind; st.all = !!o.all; retarget(true); }
+    st.mode = 'anim'; paused = true; if (o.follow != null) st.follow = o.follow;
+    for (const k of KINDS) { birds[k].anim = null; if (!birds[k].root.visible) continue;
+      if (o.scenario) startScenario(k); else { st.act = o.act; startAnim(k, o.act, false); }
+      birds[k].anim.bl = 1; }
+    stepOnce = o.t || 0; syncUI();
+  },
+  advance(sec) { for (let t = 0; t < sec; t += 1 / 30) for (const k of KINDS) if (birds[k].root.visible && birds[k].anim) { runAnim(birds[k], 1 / 30); birds[k].setPose(birds[k].cur); } },
+  look(az, el, d) {
+    const b = birds[st.all ? 'hen' : st.kind], t = b.root.position.clone(); t.y += 0.1;
+    camera.position.set(t.x + Math.sin(az) * Math.cos(el) * d, t.y + Math.sin(el) * d, t.z + Math.cos(az) * Math.cos(el) * d);
+    controls.target.copy(t); camera.lookAt(t);
+  },
+  P,
 };
