@@ -11,6 +11,20 @@ export function createCamp(world, Q, scene, coarse) {
   // ---- pick a flat open spot on the island ----
   const obst = trunks.concat(world.bushList || [], world.rockList || []);
   let best = null, fb = null; // fb: the roomiest flat spot, if no spot meets every margin
+  // tent door faces direction fa; the fire is ~4 m in front of it and ~1.2 m off the tent axis
+  const FD = 4.0, FO = 1.2 * (R() < 0.5 ? -1 : 1);
+  const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
+  // the fire keeps away from the trees: out from under the crown (~0.45 of the height) by 1.5 m more,
+  // 2 m from bushes, 1 m from logs, stumps and stones; >= 0 when every margin is met
+  const trees = trunks.filter((q) => q[4]);
+  const fireRoom = (fx, fz, bx, bz) => {
+    if (islandE(fx, fz) > 0.8) return -1e9;
+    const dTr = Math.min(1e9, ...trees.map((q) => Math.hypot(q[0] - fx, q[1] - fz) - (q[4] * 0.45 + 1.5)));
+    const dBu = Math.min(1e9, ...(world.bushList || []).map(([tx, tz, r]) => Math.hypot(tx - fx, tz - fz) - r - 2));
+    const dOb = Math.min(1e9, ...trunks.concat(world.rockList || []).map(([tx, tz, r]) => Math.hypot(tx - fx, tz - fz) - r - 1));
+    return Math.min(dTr, dBu, dOb) - Math.abs(H(fx, fz) - H(bx, bz)) * 3;
+  };
+  const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), s = fireRoom(fx, fz, bx, bz); if (s > fs) { fs = s; fa = a; } } return [fa, fs]; };
   for (let t = 0; t < 900; t++) {
     const x = (R() * 2 - 1) * world.irx * 0.9, z = world.zc0 + (R() * 2 - 1) * world.irz * 0.9;
     if (islandE(x, z) > 0.62) continue;
@@ -23,22 +37,14 @@ export function createCamp(world, Q, scene, coarse) {
     const dT = dist(trunks), dB = dist(world.bushList || []), dR = dist(world.rockList || []);
     const clear = Math.min(dT - 2.8, dB - 2.2, dR - 1.7) + 3.2;
     const sp = Math.hypot(world.spawn[0] - x, world.spawn[1] - z);
-    if (!fb || clear > fb.c) fb = { x, z, c: clear };
-    if (clear < 3.2 || sp < 3.5) continue;
-    const score = -flat * 4 + Math.min(clear, 6) * 0.3 - Math.abs(sp - 9) * 0.05;
+    const [, fsc] = bestFire(x, z);
+    if (!fb || Math.min(clear - 3.2, fsc) > fb.c) fb = { x, z, c: Math.min(clear - 3.2, fsc) };
+    if (clear < 3.2 || sp < 3.5 || fsc < 0) continue;
+    const score = -flat * 4 + Math.min(clear, 6) * 0.3 - Math.abs(sp - 9) * 0.05 + Math.min(fsc, 3) * 0.2;
     if (!best || score > best.s) best = { x, z, s: score };
   }
   if (!best) best = fb || { x: world.spawn[0] - 4, z: world.spawn[1] };
-  // tent door faces direction fa; the fire is ~4 m in front of it and ~1.2 m off the tent axis
-  const FD = 4.0, FO = 1.2 * (R() < 0.5 ? -1 : 1);
-  const firePos = (a) => [best.x + Math.cos(a) * FD - Math.sin(a) * FO, best.z + Math.sin(a) * FD + Math.cos(a) * FO];
-  let fa = 0, fs = -1e9;
-  for (let k = 0; k < 16; k++) {
-    const a = k / 16 * Math.PI * 2, [fx, fz] = firePos(a);
-    if (islandE(fx, fz) > 0.8) continue;
-    const s = Math.min(...obst.map(([tx, tz, r]) => Math.hypot(tx - fx, tz - fz) - r)) - Math.abs(H(fx, fz) - H(best.x, best.z)) * 3;
-    if (s > fs) { fs = s; fa = a; }
-  }
+  const [fa] = bestFire(best.x, best.z), firePos = (a) => fireAt(best.x, best.z, a);
   const tentP = new THREE.Vector3(best.x, H(best.x, best.z), best.z);
   const fp = firePos(fa), fireP = new THREE.Vector3(fp[0], 0, fp[1]); fireP.y = H(fireP.x, fireP.z);
   const yaw = Math.atan2(Math.cos(fa), Math.sin(fa)); // tent local +z (door) -> direction fa
@@ -205,16 +211,19 @@ export function createCamp(world, Q, scene, coarse) {
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('seed', new THREE.Float32BufferAttribute(sd, 1)); g.setIndex(idx);
     const mat = new THREE.ShaderMaterial({
-      uniforms: Object.assign({}, FU, { uTime: U.uTime, tNoise: U.tNoise, uWind: U.uWind, uWindDir: U.uWindDir }),
+      uniforms: Object.assign({}, FU, { uTime: U.uTime, tNoise: U.tNoise, uWind: U.uWind, uWindDir: U.uWindDir, uFireGust: U.uFireGust }),
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
       vertexShader: /* glsl */`
-        attribute float seed; uniform float uFire, uWind, uTime; uniform vec2 uWindDir; varying vec2 vUv; varying float vSeed;
+        attribute float seed; uniform float uFire, uWind, uTime, uFireGust; uniform vec2 uWindDir; varying vec2 vUv; varying float vSeed;
         void main(){
           vUv = uv; vSeed = seed;
-          vec3 p = position; p.y = 0.06 + (p.y - 0.06) * mix(0.3, 1.0, uFire);
+          // wind load: grows as the square of the wind, more in the gusts; in a storm the flames lie down to 55-65 deg,
+          // lower and longer downwind, and flicker faster
+          float L = uWind * uWind * (0.6 + 0.8 * uFireGust) + 0.15 * uWind;
+          vec3 p = position; p.y = 0.06 + (p.y - 0.06) * mix(0.3, 1.0, uFire) * (1.0 - 0.45 * min(L, 1.0));
           vec4 w = modelMatrix * vec4(p, 1.0);
-          float k = uv.y * uv.y;
-          w.xz += uWindDir * k * (0.12 + uWind * 0.5) + vec2(sin(uTime * 7.0 + seed * 9.0), cos(uTime * 6.0 + seed * 5.0)) * k * 0.04;
+          float k = uv.y * uv.y, fs = 1.0 + 2.0 * uWind;
+          w.xz += uWindDir * k * (0.12 + 1.1 * L) + vec2(sin(uTime * 7.0 * fs + seed * 9.0), cos(uTime * 6.0 * fs + seed * 5.0)) * k * (0.04 + 0.08 * L);
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */`
@@ -241,26 +250,29 @@ export function createCamp(world, Q, scene, coarse) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('seed', new THREE.BufferAttribute(seed, 4));
     const spark = kind === 'spark';
     const mat = new THREE.ShaderMaterial({
-      uniforms: Object.assign({ uBase: { value: fireP } }, FU, SU, { uTime: U.uTime, uWind: U.uWind, uWindDir: U.uWindDir, uPx: U.uPx, tNoise: U.tNoise, uAmb: U.uAmb, uSunCol: U.uSunCol, uSunVis: U.uSunVis }),
+      uniforms: Object.assign({ uBase: { value: fireP } }, FU, SU, { uTime: U.uTime, uWind: U.uWind, uWindDir: U.uWindDir, uFireGust: U.uFireGust, uPx: U.uPx, tNoise: U.tNoise, uAmb: U.uAmb, uSunCol: U.uSunCol, uSunVis: U.uSunVis }),
       transparent: true, depthWrite: false, blending: spark ? THREE.AdditiveBlending : THREE.NormalBlending, fog: false,
       vertexShader: /* glsl */`
-        attribute vec4 seed; uniform vec3 uBase; uniform float uTime, uWind, uFire, uSmoke, uPx; uniform vec2 uWindDir; varying float vA; varying vec4 vS;
+        attribute vec4 seed; uniform vec3 uBase; uniform float uTime, uWind, uFire, uSmoke, uPx, uFireGust; uniform vec2 uWindDir; varying float vA; varying vec4 vS;
         void main(){
           vS = seed;
+          float L = uWind * uWind * (0.6 + 0.8 * uFireGust) + 0.15 * uWind;
           ${spark ? `
             float life = fract(uTime * (0.45 + seed.x * 0.5) + seed.y);
             vec3 p = uBase + vec3((seed.z - 0.5) * 0.3, 0.15 + life * (1.2 + seed.w * 1.4) * (0.4 + uFire), (seed.w - 0.5) * 0.3);
-            p.xz += uWindDir * life * life * (0.3 + uWind * 2.0) + vec2(sin(uTime * 3.0 + seed.x * 20.0), cos(uTime * 2.6 + seed.z * 17.0)) * life * 0.15;
+            p.xz += uWindDir * life * life * (0.3 + 1.5 * uWind + 5.0 * L) + vec2(sin(uTime * 3.0 + seed.x * 20.0), cos(uTime * 2.6 + seed.z * 17.0)) * life * 0.15;
+            p.y -= life * life * 0.8 * min(L, 1.0); // a strong wind carries them off low
             vA = (1.0 - life) * step(0.25, uFire) * uFire;
             vec4 mv = viewMatrix * vec4(p, 1.0);
             gl_PointSize = clamp(0.035 * uPx / -mv.z, 1.0, 5.0);
           ` : `
             float life = fract(uTime * 0.075 * (0.8 + seed.x * 0.5) + seed.y);
-            float hgt = life * (3.2 + seed.w * 2.0) / (1.0 + uWind * 1.2);
+            // calm: a rising column; storm: smoke hugs the ground in a long thin tail, torn into puffs by the gusts
+            float hgt = life * (3.2 + seed.w * 2.0) / (1.0 + uWind * 1.2 + 7.0 * L);
             vec3 p = uBase + vec3((seed.z - 0.5) * 0.2, 0.35 + hgt, (seed.w - 0.5) * 0.2);
-            p.xz += uWindDir * pow(life, 1.4) * (0.6 + uWind * 9.0) + vec2(sin(uTime * 0.4 + seed.x * 9.0), cos(uTime * 0.35 + seed.z * 7.0)) * life * 0.8;
-            float size = 0.35 + life * (1.6 + uSmoke * 1.8);
-            vA = smoothstep(0.0, 0.08, life) * pow(1.0 - life, 1.3) * uSmoke;
+            p.xz += uWindDir * (pow(life, 1.4) * (0.6 + uWind * 9.0) + pow(life, 1.1) * 10.0 * L + life * uFireGust * 3.0 * uWind * uWind) + vec2(sin(uTime * 0.4 + seed.x * 9.0), cos(uTime * 0.35 + seed.z * 7.0)) * life * 0.8 * (1.0 - 0.5 * min(L, 1.0));
+            float size = (0.35 + life * (1.6 + uSmoke * 1.8)) * (1.0 - 0.35 * min(L, 1.0));
+            vA = smoothstep(0.0, 0.08, life) * pow(1.0 - life, 1.3 + 1.5 * L) * uSmoke * (1.0 - 0.35 * min(L, 1.0));
             vec4 mv = viewMatrix * vec4(p, 1.0);
             gl_PointSize = clamp(size * uPx / -mv.z, 1.0, 600.0);
           `}
@@ -322,7 +334,8 @@ export function createCamp(world, Q, scene, coarse) {
     fire += (target - fire) * Math.min(1, dt * (target < fire ? 0.12 : 0.05));
     const sTarget = 0.22 + 0.7 * Math.min(1, e.rain / 0.75) * (fire > 0.05 || smolder > 0 ? 1 : 0.3) + 0.45 * smolder;
     smokeAmt += (sTarget - smokeAmt) * Math.min(1, dt * 0.3);
-    const flick = 0.82 + 0.1 * Math.sin(t * 11.3) + 0.08 * Math.sin(t * 23.7 + 1.3) + 0.06 * Math.sin(t * 5.1);
+    const wk = 1 + 1.6 * U.uWind.value * U.uWind.value * (0.6 + 0.8 * U.uFireGust.value); // the wind fans and tears the flames
+    const flick = Math.max(0.35, 0.82 + (0.1 * Math.sin(t * 11.3 * (1 + U.uWind.value)) + 0.08 * Math.sin(t * 23.7 + 1.3) + 0.06 * Math.sin(t * 5.1)) * wk);
     FU.uFire.value = fire; FU.uFlick.value = flick;
     SU.uSmoke.value = smokeAmt; SU.uSmokeDark.value = Math.min(1, e.rain * 0.5 + smolder * 0.4);
     emberMat.color.setRGB(1, 0.32, 0.06).multiplyScalar(0.25 + 0.75 * Math.max(fire, smolder * 0.35) * flick);

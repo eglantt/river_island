@@ -4,6 +4,7 @@ import * as THREE from 'three';
 export const U = {
   // wind v2 (wind demo): parameter block and per-species flexibility / lean (see wind-demo.js for the meaning)
   uWP: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector4()) }, uSpF: { value: [1, 0.85, 0.5, 0.2, 0.55, 0.8, 1, 0.6] }, uSpL: { value: [1, 1, 1, 1, 1, 1, 1, 1] },
+  uFireGust: { value: 0 }, // gust at the campfire (CPU copy of the gust field)
   uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(0.85, 0.53) },
   tNoise: { value: null }, tHzn: { value: null }, tWaterN: { value: null }, tDepth: { value: null },
   uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.1 }, uDark: { value: 0 },

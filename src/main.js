@@ -6,7 +6,8 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { U, WOPT } from './shaders.js';
 // wind demo page: the same scene with the new wind (wind v2) and a panel of sliders (wind-demo.js)
 const DEMO = globalThis.__WIND_DEMO || null;
-if (DEMO) WOPT.v2 = true;
+WOPT.v2 = true; // wind v2 (the build tuned in the wind demo) in the game too since 0.0.52
+import { WIND_BUILD, applyWindParams, makeGustCPU } from './windparams.js';
 import { noiseTextureData, waterNormalData } from './noise.js';
 import { buildWorld, disposeGroup, sm } from './world.js';
 import { createFauna } from './fauna.js';
@@ -16,7 +17,7 @@ import { createDucks } from './ducks.js';
 import { createSnakes } from './snakes.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.51 alpha';
+const VERSION = '0.0.52 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -30,15 +31,15 @@ const TIERS = {
   high: { name: 'Высокое', scale: Math.min(dpr, 1.25), terr: 230, mtn: 512, grass: 45000, flowers: 1500, reeds: 3500, forest: 2300, far: 900, shadows: 1536, bloom: 1, rain: 8000, ff: 55, ffIsle: 20, lily: 1100, dust: 200, bf: 22, df: 8, ducks: 5, smoke: 30, atlas: 512, cards: 80, bushCards: 27, spruceLv: 20, sprucePer: 9, forestCards: 50, variants: 4, reedWall: 4000, reedIsle: 2200, leaves: 10000, leafMode: 'leaves', algae: 5500, bankBush: 110 },
 };
 const WEATHER = {
-  clear: { name: 'Ясно', cover: 0.1, dark: 0, rain: 0, near: 120, far: 6500, wind: 0, mist: 0, storm: 0 },
-  partly: { name: 'Облачно', cover: 0.46, dark: 0.05, rain: 0, near: 120, far: 6000, wind: 0.1, mist: 0, storm: 0 },
-  overcast: { name: 'Пасмурно', cover: 0.86, dark: 0.42, rain: 0, near: 80, far: 3800, wind: 0.15, mist: 0.15, storm: 0 },
-  fog: { name: 'Туман', cover: 0.62, dark: 0.3, rain: 0, near: 2, far: 150, wind: -0.2, mist: 1, storm: 0 },
-  rain: { name: 'Дождь', cover: 0.93, dark: 0.55, rain: 0.75, near: 30, far: 1100, wind: 0.3, mist: 0.3, storm: 0 },
-  storm: { name: 'Гроза', cover: 1, dark: 0.75, rain: 1, near: 20, far: 750, wind: 0.6, mist: 0.2, storm: 1 },
+  clear: { name: 'Ясно', cover: 0.1, dark: 0, rain: 0, near: 120, far: 6500, wind: 0.1, mist: 0, storm: 0 },
+  partly: { name: 'Облачно', cover: 0.46, dark: 0.05, rain: 0, near: 120, far: 6000, wind: 0.25, mist: 0, storm: 0 },
+  overcast: { name: 'Пасмурно', cover: 0.86, dark: 0.42, rain: 0, near: 80, far: 3800, wind: 0.4, mist: 0.15, storm: 0 },
+  fog: { name: 'Туман', cover: 0.62, dark: 0.3, rain: 0, near: 2, far: 150, wind: 0.03, mist: 1, storm: 0 },
+  rain: { name: 'Дождь', cover: 0.93, dark: 0.55, rain: 0.75, near: 30, far: 1100, wind: 0.6, mist: 0.3, storm: 0 },
+  storm: { name: 'Гроза', cover: 1, dark: 0.75, rain: 1, near: 20, far: 750, wind: 0.8, mist: 0.2, storm: 1 },
 };
 // phones: 'Среднее' without live shadows
-const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadows: 0 } : {}, DEMO ? { wind2: true } : {});
+const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadows: 0 } : {}, { wind2: true });
 const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast', 'partly'], overcast: ['partly', 'rain', 'fog'], fog: ['clear', 'partly'], rain: ['overcast', 'storm', 'partly'], storm: ['rain'] };
 
 // ---------- settings ----------
@@ -62,7 +63,8 @@ const hemi = new THREE.HemisphereLight(0xbfd8ff, 0x334422, 1); scene.add(hemi);
 // lightning bolt
 const bolts = createLightning(scene, U);
 
-const nt = new THREE.DataTexture(noiseTextureData(256), 256, 256, THREE.RGBAFormat);
+const noiseData = noiseTextureData(256), gustAt = makeGustCPU(noiseData, U);
+const nt = new THREE.DataTexture(noiseData, 256, 256, THREE.RGBAFormat);
 nt.wrapS = nt.wrapT = THREE.RepeatWrapping; nt.magFilter = nt.minFilter = THREE.LinearFilter; nt.needsUpdate = true; U.tNoise.value = nt;
 const wn = new THREE.DataTexture(waterNormalData(256), 256, 256, THREE.RGBAFormat);
 wn.wrapS = wn.wrapT = THREE.RepeatWrapping; wn.magFilter = THREE.LinearFilter; wn.minFilter = THREE.LinearMipmapLinearFilter; wn.generateMipmaps = true; wn.needsUpdate = true; U.tWaterN.value = wn;
@@ -285,8 +287,11 @@ function updateEnv(dt) {
   U.uFogCol.value.copy(fogC).lerp(tc.setRGB(0.6, 0.65, 0.7).multiplyScalar(day * 0.8 + 0.1), 0.25);
   renderer.setClearColor(fogC); U.uSkyFog.value.copy(fogC); U.uFogSky.value = 1 - sm(300, 5200, scene.fog.far);
   // wind
-  windS += (clamp(S.wind + W.wind, 0, 1) - windS) * Math.min(1, dt * 0.4);
+  // weather sets the wind (storm 0.8 ... fog 0.03); the settings slider shifts it around its middle (0.35)
+  windS += (clamp(W.wind + (S.wind - 0.35), 0, 1) - windS) * Math.min(1, dt * 0.4);
   U.uWind.value = windS;
+  if (!DEMO) applyWindParams(U, WIND_BUILD);
+  if (camp) U.uFireGust.value = gustAt(camp.fireP.x, camp.fireP.z);
   const wa = Math.sin(gameTime * 0.01) * 0.4; U.uWindDir.value.set(Math.cos(wa) * 0.9 + 0.1, Math.sin(wa) * 0.5 + 0.4).normalize();
   U.uCloudOff.value.addScaledVector(U.uWindDir.value, dt * (0.0012 + windS * 0.0035));
   U.uCloudOff.value.set(U.uCloudOff.value.x % 1, U.uCloudOff.value.y % 1);
@@ -527,7 +532,7 @@ function frame(now) {
     const nearW = clamp(1.2 - (camera.position.y - Math.max(0, world.H(camera.position.x, camera.position.z)) - 1.2) * 0.2 - world.H(camera.position.x, camera.position.z) * 0.35, 0.3, 1);
     if (camp.state && S.camp) { const d = camera.position.distanceTo(camp.fireP); audio.fireSound(Math.max(camp.state.fire, camp.state.out ? 0.15 : 0) * clamp(1 - d / 22, 0, 1) ** 1.5, W.rain); } else audio.fireSound(0, 0);
     const tentD = S.camp ? Math.hypot(camera.position.x - camp.tentP.x, camera.position.z - camp.tentP.z) : 1e9;
-    audio.update(dt, { volume: S.volume, wind: windS, gust: 0.5 + 0.5 * Math.sin(gameTime * 0.37) * Math.sin(gameTime * 0.11), trees: treeNear(),
+    audio.update(dt, { volume: S.volume, wind: windS, gust: gustAt(camera.position.x, camera.position.z), trees: treeNear(),
       tent: clamp(1 - tentD / 14, 0, 1) ** 1.5 * clamp((windS * windS - 0.12) * 2.5, 0, 1), water: nearW, rain: W.rain,
       birds: (sm(4.5, 6, env.h) * (1 - sm(8.5, 10, env.h)) * 0.9 + 0.3 * env.day + 0.15 * sm(18.5, 19.5, env.h) * (1 - sm(20.5, 21.5, env.h))) * (1 - sm(0.2, 0.6, W.rain)),
       crickets: (0.2 * env.day + 0.85 * sm(-1, -6, env.el)) * env.dry, frogs: frogNight(env.h) * (1 - W.storm * 0.8) * (1 - sm(0.5, 1, W.rain) * 0.6), frogDay: (1 - frogNight(env.h)) * env.day * (0.6 * (1 - W.cover * 0.6) + 0.5 * U.uWet.value) * (1 - W.rain) * (1 - W.storm), lis: { x: camera.position.x, z: camera.position.z, yaw: P.yaw }, owl: sm(-6, -12, env.el) * env.dry,

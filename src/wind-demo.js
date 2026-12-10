@@ -1,6 +1,7 @@
 // Wind demo: the island scene with the new wind (wind v2) and a panel of sliders. The "build" box holds every
 // value as text: copy it, send it, and the values become the wind settings of the game.
 import { U } from './shaders.js';
+import { applyWindParams, WIND_BUILD } from './windparams.js';
 
 const VERSION = 1;
 // [key, label, min, max, step, default]
@@ -46,8 +47,9 @@ const GROUPS = [
   ]],
 ];
 const DEF = {}; for (const [, items] of GROUPS) for (const [k, , , , , d] of items) DEF[k] = d;
-const PRESETS = [['Штиль', 'clear', 0.02], ['Ясно', 'clear', 0.1], ['Переменная', 'partly', 0.25], ['Пасмурно', 'overcast', 0.4], ['Дождь', 'rain', 0.6], ['Гроза', 'storm', 0.95]];
-const KEY = 'wind-demo-params';
+Object.assign(DEF, WIND_BUILD, { wind: 0.8 }); // defaults = what the game uses now
+const PRESETS = [['Штиль', 'clear', 0.02], ['Ясно', 'clear', 0.1], ['Переменная', 'partly', 0.25], ['Пасмурно', 'overcast', 0.4], ['Дождь', 'rain', 0.6], ['Гроза', 'storm', 0.8]];
+const KEY = 'wind-demo-params-2'; // new key: the old saved sliders were tuned on the first defaults
 let P = Object.assign({}, DEF);
 try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s && s.params) Object.assign(P, s.params); } catch (e) { /* ignore */ }
 
@@ -60,16 +62,7 @@ function apply(dt) {
   U.uWind.value = P.wind;
   const a = (P.dir + P.wander * Math.sin(demo.t * 0.043) * Math.sin(demo.t * 0.017 + 1.3) * (0.3 + P.wind)) * Math.PI / 180;
   U.uWindDir.value.set(Math.cos(a), Math.sin(a));
-  const W = U.uWP.value;
-  W[0].set(P.lean, P.sway, P.period, P.gustResp);
-  W[1].set(P.stretch, P.branch, P.strands, P.flutter);
-  W[2].set(P.flutHz, P.under, P.gustSize, P.gustSpeed);
-  W[3].set(P.grassLean, P.grassGust, P.reedLean, P.reedGust);
-  W[4].set(P.bushLean, P.tips, P.stripes, P.gusty);
-  W[5].set(P.forest, 0, 0, 0);
-  const F = U.uSpF.value, L = U.uSpL.value;
-  F[0] = P.fBirch; F[1] = P.fWillow; F[2] = P.fOak; F[3] = P.fDead; F[4] = P.fSpruce; F[5] = P.fPoplar; F[6] = P.fBush; F[7] = 0.6;
-  L[0] = P.lBirch; L[1] = P.lWillow; L[2] = P.lOak; L[3] = P.lDead; L[4] = 1; L[5] = P.lPoplar; L[6] = 1; L[7] = 1;
+  applyWindParams(U, P);
 }
 
 // ---- camera: presets and orbit (drag to turn, wheel / pinch to zoom) ----
