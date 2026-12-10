@@ -45,7 +45,7 @@ const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast
 // ---------- settings ----------
 const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false };
 let S = Object.assign({}, DEF);
-const SKEY = DEMO ? 'wind-demo-settings' : 'island-settings';
+const SKEY = DEMO ? (DEMO.key || 'wind-demo-settings') : 'island-settings';
 try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
 const save = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* ignore */ } };
 
@@ -109,6 +109,7 @@ function build() {
     audio.setFrogs(pts);
   }
   fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); snakes = createSnakes(world, Q, scene);
+  if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
   U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
   P.pos.set(world.spawn[0], world.H(world.spawn[0], world.spawn[1]) + P.eye, world.spawn[1]); P.pitch = 0.02; P.gy = P.pos.y; P.jy = 0; P.vy = 0;
@@ -562,6 +563,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
+  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));

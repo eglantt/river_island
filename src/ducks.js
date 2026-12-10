@@ -508,5 +508,5 @@ export function createDucks(world, Q, scene) {
     for (const mm of Object.values(meshes)) mm.instanceMatrix.needsUpdate = true;
   }
   function dispose() { for (const mm of Object.values(meshes)) { mm.geometry.dispose(); scene.remove(mm); } mat.dispose(); for (const v of U.uDuck.value) v.set(0, 0, 0, 0); }
-  return { update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
+  return { meshes, update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
 }

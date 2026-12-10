@@ -257,5 +257,5 @@ export function createFauna(world, Q, scene) {
     for (let i = 0; i < ND; i++) { if (df[i].s < 0.5) continue; const d = df[i].p.distanceTo(cam); if (d < best) { best = d; bp = df[i].p; } }
     return { d: best, p: bp };
   }
-  return { update, dispose, nearest, fish, fishTail };
+  return { update, dispose, nearest, fish, fishTail, gulls };
 }
