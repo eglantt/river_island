@@ -681,10 +681,11 @@ export function createBird(kind) {
     [0, 1].forEach((li) => {
       let F = p.feet[li], toe = p.toe[li];
       if (!F) { F = tf([sp.knee[0] - 3, sp.knee[1] - 1]); toe = pitch - 170; }
-      if (p.onGround && F[1] < 0.5) F = [F[0], F[1] + sp.legw * 0.5];   // the foot rests on the ground, not its centre line
+      const gY = p.groundY || 0;
+      if (p.onGround && F[1] < gY + 0.5) F = [F[0], Math.max(F[1], gY) + sp.legw * 0.5];   // the foot rests on the ground, not its centre line
       const [A, Fr] = legIK(K, F, sp.tib, sp.tar);
-      if (p.onGround && Fr[1] >= -0.01) {               // on land the toes never go into the ground
-        const lim = -Math.asin(Math.min(1, Math.max(0, Fr[1]) / (sp.toe * 1.02))) / D2R;
+      if (p.onGround && Fr[1] >= gY - 0.01) {               // on land the toes never go into the ground
+        const lim = -Math.asin(Math.min(1, Math.max(0, Fr[1] - gY) / (sp.toe * 1.02))) / D2R;
         if (Math.cos(toe * D2R) > 0) toe = Math.max(toe, lim); else toe = Math.min(toe, 180 - lim);
       }
       const z = sp.legZ * (li === 0 ? 1 : -1);

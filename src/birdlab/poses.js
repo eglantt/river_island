@@ -23,8 +23,8 @@ export const POSES = {
   } },
   oneleg: { name: 'На одной ноге', where: 'land', f(sp) {
     // the standing foot goes under the middle of the body and the body leans over it a little
-    return isDuck(sp) ? { pos: [0, 13.2], pitch: 10, neck: [75, 85, 50], head: -4, tail: 4, feet: [[1.5, 0], null], toe: [0, 0], fz: [0.3, -sp.legZ], roll: 2, wing: tuck(sp) }
-      : { pos: [0, 19.5], pitch: 14, neck: [62, 82, 60], head: -2, tail: 0, feet: [[2.0, 0], null], toe: [0, 0], fz: [0.3, -sp.legZ], roll: 2, wing: tuck(sp) };
+    return isDuck(sp) ? { pos: [0, 15.6], pitch: 10, neck: [75, 85, 50], head: -4, tail: 4, feet: [[1.5, 0], null], toe: [0, 0], fz: [0.3, -sp.legZ], roll: 2, wing: tuck(sp) }
+      : { pos: [0, 22.0], pitch: 14, neck: [62, 82, 60], head: -2, tail: 0, feet: [[2.0, 0], null], toe: [0, 0], fz: [0.3, -sp.legZ], roll: 2, wing: tuck(sp) };
   } },
   swim: { name: 'Плывёт', where: 'water', f(sp) {
     return isDuck(sp) ? { pos: [0, 1.8], pitch: -2, neck: [72, 82, 50], head: -4, tail: 14, feet: [[1, -8.5], [-4, -8]], toe: [200, 160], wing: tuck(sp) }
@@ -93,7 +93,7 @@ export function normalize(sp, p) {
   q.bill = q.bill || 0;
   for (const k of ['elev', 'fold', 'sweep', 'roll', 'glide', 'dip']) if (q.wing[k] == null) q.wing[k] = 0;
   q.roll = q.roll || 0;
-  q.onGround = q.onGround || 0; q.neckLow = q.neckLow || 0; q.sleek = q.sleek || 0; q.neckScale = q.neckScale || 1; q.neckYaw = q.neckYaw || 0; q.preen = q.preen || 0; q.web = q.web || [1, 1]; q.preenSide = q.preenSide || 1; q.nib = q.nib || 0;
+  q.onGround = q.onGround || 0; q.neckLow = q.neckLow || 0; q.sleek = q.sleek || 0; q.neckScale = q.neckScale || 1; q.neckYaw = q.neckYaw || 0; q.preen = q.preen || 0; q.groundY = q.groundY || 0; q.web = q.web || [1, 1]; q.preenSide = q.preenSide || 1; q.nib = q.nib || 0;
   q.wingL = q.wingL || Object.assign({}, q.wing); q.wingSep = q.wingSep || 0;
   if (q.fluff == null) q.fluff = q.sleek ? 0 : (sp.name === 'duck' ? 1 : 0.4);
   q.fz = q.fz || [sp.legZ, -sp.legZ];

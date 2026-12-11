@@ -50,7 +50,7 @@ const groundH = (x) => (x < 1.0 ? 0 : -0.45 * Math.min(1, (x - 1.0) / 1.3) ** 1.
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
   m.receiveShadow = true; scene.add(m);
 }
-const waterMat = new THREE.MeshStandardMaterial({ color: 0x3f7392, transparent: true, opacity: 0.72, roughness: 0.08, metalness: 0.05 });
+const waterMat = new THREE.MeshStandardMaterial({ color: 0x3f7392, transparent: true, opacity: 0.72, roughness: 0.22, metalness: 0.05 });
 const waterU = { uT: { value: 0 } };
 waterMat.onBeforeCompile = (sh) => {
   sh.uniforms.uT = waterU.uT;
@@ -65,7 +65,7 @@ waterMat.onBeforeCompile = (sh) => {
       g += 0.024 * vec2(-0.3, 1.0) * cos(dot(p, vec2(-0.3, 1.0)) * 13.0 + t * 2.9);
       g += 0.016 * vec2(0.7, -0.7) * cos(dot(p, vec2(0.7, -0.7)) * 23.0 + t * 3.7);
       g += 0.010 * vec2(-0.8, -0.5) * cos(dot(p, vec2(-0.8, -0.5)) * 41.0 + t * 5.1);
-      normal = normalize(normal + (viewMatrix * vec4(-g.x * 6.0, 0.0, -g.y * 6.0, 0.0)).xyz);`);
+      normal = normalize(normal + (viewMatrix * vec4(-g.x * 3.5, 0.0, -g.y * 3.5, 0.0)).xyz);`);
 };
 waterMat.customProgramCacheKey = () => 'labwater';
 {
@@ -235,12 +235,14 @@ const ORIG = {
 };
 let paused = false, stepOnce = 0, scen = false;
 function startAnim(k, id, keepFrom) {
+  if (birds[k].wake) birds[k].wake.pts.length = 0;
   const b = birds[k], i = KINDS.indexOf(k), off = st.all ? (i - 1) * 0.7 : 0;
   const o = Object.assign({}, ORIG[id === 'landWater' || id === 'landGround' ? id : ACTIONS[id].where]);
   o.z += off;
   b.anim = { id, t: st.all ? i * 0.37 : 0, o, si: -1, bl: keepFrom ? 0 : 1, from: keepFrom ? b.cur : null, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
 }
 function startScenario(k) {
+  if (birds[k].wake) birds[k].wake.pts.length = 0;
   const b = birds[k], i = KINDS.indexOf(k);
   const o = Object.assign({}, ORIG.scen); o.z += st.all ? (i - 1) * 0.7 : 0;
   b.anim = { id: SCENARIO[0].id, t: 0, o, si: 0, bl: 0, from: b.cur, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
@@ -313,6 +315,60 @@ function stepRings(dt) {
     R.m.uniforms.uFoam.value = R.foam;
   }
 }
+// wake: a V of two arms behind a bird moving on the water. Points are dropped along the path; each point's
+// arm offset grows with its age (the arms spread), its line widens and fades.
+const WAKE_N = 90, WAKE_LIFE = 3.2;
+const wakeMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false,
+  vertexShader: 'attribute float aA; varying float vA; varying float vS; attribute float aS; void main(){ vA = aA; vS = aS; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'varying float vA; varying float vS; void main(){ float e = 1.0 - abs(vS); float a = vA * smoothstep(0.0, 0.6, e); if (a < 0.01) discard; gl_FragColor = vec4(0.93, 0.97, 1.0, a); }' });
+function makeWake() {
+  const nv = 3 * WAKE_N * 2;   // left arm, right arm, centre strip; two vertices per point
+  const g = new THREE.BufferGeometry();
+  const pos = new Float32Array(nv * 3), al = new Float32Array(nv), sd = new Float32Array(nv), idx = [];
+  for (let s = 0; s < 3; s++) for (let i = 0; i < WAKE_N - 1; i++) { const a = (s * WAKE_N + i) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  for (let v = 0; v < nv; v++) sd[v] = v % 2 ? 1 : -1;
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('aA', new THREE.BufferAttribute(al, 1).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute('aS', new THREE.BufferAttribute(sd, 1));
+  g.setIndex(idx);
+  const m = new THREE.Mesh(g, wakeMat); m.frustumCulled = false; m.renderOrder = 3; scene.add(m);
+  return { m, g, pos, al, pts: [], time: 0 };
+}
+function stepWake(b, dt, onWater, v) {
+  const W = b.wake || (b.wake = makeWake()); W.m.visible = true;
+  W.time += dt;
+  const p = b.root.position;
+  const last = W.pts[W.pts.length - 1];
+  if (onWater && v > 0.04 && (!last || Math.hypot(p.x - last.x, p.z - last.z) > 0.025)) {
+    let dx = last ? p.x - last.x : Math.cos(b.root.rotation.y), dz = last ? p.z - last.z : -Math.sin(b.root.rotation.y);
+    const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+    W.pts.push({ x: p.x, z: p.z, nx: -dz, nz: dx, t0: W.time, v: Math.min(1, v / 0.3) });
+    if (W.pts.length > WAKE_N) W.pts.shift();
+  }
+  while (W.pts.length && W.time - W.pts[0].t0 > WAKE_LIFE) W.pts.shift();
+  const big = b.kind === 'gull' ? 1.15 : 1, n = W.pts.length;
+  W.al.fill(0);
+  for (let s = 0; s < 3; s++) {
+    const side = s === 0 ? 1 : (s === 1 ? -1 : 0);
+    for (let i = 0; i < WAKE_N; i++) {
+      const q = W.pts[Math.min(n - 1, Math.max(0, n - WAKE_N + i))];
+      const base = (s * WAKE_N + i) * 2;
+      if (!q || i < WAKE_N - n) { for (let k = 0; k < 2; k++) W.pos.set([p.x, -1, p.z], (base + k) * 3); continue; }
+      const age = W.time - q.t0, u = age / WAKE_LIFE;
+      const off = side ? (0.06 * big + 0.075 * age) : 0;        // arms spread sideways with age: a V behind the bird
+      const w = side ? 0.012 + 0.03 * u : 0.035 * big + 0.04 * u;
+      const cx = q.x + q.nx * off * side, cz = q.z + q.nz * off * side;
+      const fade = Math.pow(1 - u, 1.6) * Math.min(1, age / 0.12) * q.v;
+      for (let k = 0; k < 2; k++) {
+        const sg = k ? 1 : -1;
+        W.pos.set([cx + q.nx * w * sg, 0.003, cz + q.nz * w * sg], (base + k) * 3);
+        W.al[base + k] = (side ? 0.85 : 0.3) * fade;
+      }
+    }
+  }
+  W.g.attributes.position.needsUpdate = true; W.g.attributes.aA.needsUpdate = true;
+}
+
 // per bird: rings while it sits on the water and moves, bow rings when it paddles, impacts when it hits the water
 function waterFx(b, dt) {
   const p = b.root.position, onWater = p.x > 1.05 && p.y < 0.05;
@@ -322,7 +378,7 @@ function waterFx(b, dt) {
   if (onWater) {
     const big = b.kind === 'gull' ? 1.15 : 1;
     // quiet rings round the body, faster when it swims; spawned along the path they form the wake
-    const every = v > 0.05 ? 0.28 : 1.1;
+    const every = v > 0.05 ? 1e9 : 1.1;     // when it moves, the wake takes over from the rings
     if (b.fxT > every) {
       b.fxT = 0;
       const back = new THREE.Vector3(-Math.cos(b.root.rotation.y), 0, Math.sin(b.root.rotation.y)).multiplyScalar(0.12 * big);
@@ -331,6 +387,7 @@ function waterFx(b, dt) {
     if (!b.wasOnWater && v > 0.2) { ripple(p.x, p.z, 0.1, 0.9, 2.2, 0.6); ripple(p.x, p.z, 0.08, 0.3, 1.2, 0.55, 1); }
   }
   b.wasOnWater = onWater;
+  stepWake(b, dt, onWater, v);
 }
 
 // splashes: a small pool of droplets
@@ -377,6 +434,7 @@ function frame(now) {
     } else {
       if (b.t < 1) { b.t = Math.min(1, b.t + dt / 0.8); const e = ease(b.t); b.cur = blend(b.from, b.to, e); b.pos.lerpVectors(b.posFrom, b.posTo, e); }
       b.root.position.copy(b.pos); b.root.rotation.y = 0;
+      if (b.wake) { b.wake.pts.length = 0; b.wake.m.visible = false; }
     }
     b.setPose(b.cur);
   }

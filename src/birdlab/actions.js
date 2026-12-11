@@ -7,8 +7,8 @@ import { sm } from './rig.js';
 
 // defaults = the user's build of 11.12
 export const ANIM_DEF = {
-  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExt: 0.7, stepLen: 0.79, sway: 1,
-  waterLine: 0, jumpH: 1.2, speed: 1.1, glideShare: 0.5,
+  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExt: 0.7, stepLen: 1.35, sway: 1,
+  waterLine: 0, jumpH: 1.2, speed: 0.6, glideShare: 0.5,
 };
 export const ANIM_SLIDERS = [
   ['flapHz', 'Частота взмахов ×', 0.3, 2, 0.01], ['flapAmp', 'Размах взмахов ×', 0.3, 1.6, 0.01],
@@ -140,9 +140,9 @@ A.swim = { name: 'Плывёт', where: 'water', dur: 14, loop: true, f(kind, P,
   const paddle = (q) => {
     q = frac(q);
     if (q < PW) { const u = q / PW, e = 0.5 - 0.5 * Math.cos(Math.PI * u);
-      return { dx: 6 - 12 * e, dy: -1.4 * Math.sin(Math.PI * u), toe: lerp(325, 205, e), web: 1 }; }
+      return { dx: 6 - 12 * e, dy: -1.4 * Math.sin(Math.PI * u), toe: lerp(342, 205, sm(0.15, 1, u)), web: 1 }; }
     const u = (q - PW) / (1 - PW), e = 0.5 - 0.5 * Math.cos(Math.PI * u);
-    return { dx: -6 + 12 * e, dy: 1.0 * Math.sin(Math.PI * u), toe: lerp(205, 325, sm(0.3, 0.95, u)), web: lerp(1, 0.6, sm(0, 0.25, u)) + 0.4 * sm(0.65, 0.95, u) };
+    return { dx: -6 + 12 * e, dy: 1.0 * Math.sin(Math.PI * u), toe: lerp(205, 342, sm(0.15, 0.85, u)), web: lerp(1, 0.6, sm(0, 0.25, u)) + 0.4 * sm(0.65, 0.95, u) };
   };
   const a = paddle(ph), b = paddle(ph + 0.5);
   p.feet = [[p.feet[0][0] + a.dx, p.feet[0][1] + a.dy], [p.feet[1][0] + b.dx, p.feet[1][1] + b.dy]];
@@ -162,71 +162,71 @@ A.fly = { name: 'Летит', where: 'air', dur: 10, loop: true, f(kind, P, t, o
 } };
 
 // one-shot actions ------------------------------------------------
-A.takeoffWater = { name: 'Взлёт с воды', where: 'water', dur: 4.2, loop: false, f(kind, P, t, o) {
-  const d = isDuck(kind);
-  const swim = base(kind, 'swim'), tk = base(kind, 'takeoff');
-  let p, f = 0, u = 0, splash = 0;
-  if (d) {
-    // a short crouch, then a jump almost straight up off the water, then a climbing flight
-    const c = sm(0, 0.35, t), j = sm(0.35, 0.85, t), cl = sm(0.85, 2.2, t);
-    p = blend(swim, tk, c);
-    p.wing = blend(swim.wing, { elev: -85, fold: 0.15, sweep: -15, roll: 0, glide: 0, dip: 0 }, c);
-    if (t > 0.35) { const fl = flyPose(kind, P, t, 1.25); p.wing = blend(p.wing, fl.wing, sm(0.35, 0.5, t)); }
-    p = blend(p, Object.assign(flyPose(kind, P, t, 1.1), { pitch: lerp(48, 22, cl) + P.flyPitch }), cl);
-    u = 0.42 * P.jumpH * j + 0.6 * cl * cl;
-    f = 0.25 * j + 0.35 * (t > 0.85 ? (t - 0.85) ** 2 : 0) * P.speed;
-    splash = sm(0.3, 0.4, t) * (1 - sm(0.45, 0.8, t));
-  } else {
-    // the gull runs along the surface, slapping it with its feet, then lifts off and climbs
-    const run = 1 - sm(1.2, 1.8, t), cl = sm(1.4, 3.5, t);
-    p = flyPose(kind, P, t, 1.2);
-    const fp = sm(0, 0.3, t);
-    p.pitch = lerp(swim.pitch, 12, fp) * run + p.pitch * (1 - run);
-    const ph = frac(t * 3.2);
-    const a = stepFoot(ph, 12, 4, 0.35), b = stepFoot(frac(ph + 0.5), 12, 4, 0.35);
-    const stand = base(kind, 'stand');
-    if (run > 0.01) {
-      p.feet = blend(p.feet, [[2 + a.x, a.y], [2 + b.x, b.y]], run);
-      p.toe = blend(p.toe, [a.toe, b.toe], run);
-      p.pos = [0, lerp(swim.pos[1], stand.pos[1] - 3, sm(0, 0.5, t)) * run + p.pos[1] * (1 - run)];
-      splash = run * sm(0.2, 0.4, t) * (Math.max(0, 1 - frac(ph) / 0.12) + Math.max(0, 1 - frac(ph + 0.5) / 0.12)) * 1.6;
-    }
-    f = 0.22 * t * t * P.speed;
-    u = 0.9 * cl * cl;
-    p.wing.elev = Math.min(p.wing.elev, lerp(5, 60, sm(1.4, 2.4, t)));   // shallow strokes while running on the water
-    p.wing.dip = Math.min(p.wing.dip, lerp(4, 40, sm(1.4, 2.4, t)));
+// the gull runs before it lifts off: steps get quicker, the distance is what the feet push back (no sliding)
+function gullRun(kind, P, t, o, water) {
+  const sp = SPECIES[kind], st = base(kind, 'stand'), sw = base(kind, 'swim');
+  const T = 1.6, S = 12, STC = 0.45;              // run time, step length (cm), stance share
+  const tr = Math.min(t, T), phase = 2.2 * tr + 0.3 * tr * tr, fq = 2.2 + 0.6 * tr;
+  const k = 0.01 * sp.k, vRun = S / STC * k * fq;
+  let f = S / STC * k * phase;
+  if (t > T) f += vRun * (t - T) + 0.35 * (t - T) ** 2 * P.speed;
+  const run = 1 - sm(T - 0.1, T + 0.25, t), cl = sm(T, T + 2, t);
+  let p = flyPose(kind, P, t, 1.15);
+  const a = stepFoot(phase, S, 4, STC), b = stepFoot(phase + 0.5, S, 4, STC);
+  const runP = Object.assign(base(kind, 'stand'), { pitch: 20, pos: [0, (water ? lerp(sw.pos[1], st.pos[1] - 2, sm(0, 0.7, t)) : st.pos[1] - 2)] });
+  runP.feet = [[2 + a.x, a.y], [2 + b.x, b.y]]; runP.toe = [a.toe, b.toe]; runP.onGround = water ? 0 : 1;
+  runP.wing = p.wing; runP.neck = runP.neck.map((v) => v - 22); runP.head -= 6; runP.tail = -4;
+  p = blend(p, runP, run);
+  // wing beats from the very start, shallow while near the ground / water, full after lift-off
+  const full = sm(T + 0.35, T + 1.2, t);
+  p.wing = Object.assign({}, p.wing, { elev: Math.min(p.wing.elev, lerp(6, 60, full)), dip: Math.min(p.wing.dip, lerp(5, 40, full)) });
+  const u = (0.3 * P.jumpH) * sm(T - 0.05, T + 0.35, t) + 0.9 * sm(T, T + 1.6, t);
+  p.groundY = -u * 100 / sp.k;
+  let splash = 0;
+  if (water && run > 0.05) {
+    const s1 = Math.max(0, 1 - ((phase % 1) + 1) % 1 / 0.1), s2 = Math.max(0, 1 - (((phase + 0.5) % 1) + 1) % 1 / 0.1);
+    splash = run * (s1 + s2) * 1.6 + 0.3 * run * sm(0.1, 0.4, t);
   }
   return { p, pos: at(o, f, u), yaw: o.yaw, splash };
+}
+A.takeoffWater = { name: 'Взлёт с воды', where: 'water', dur: 4.5, loop: false, f(kind, P, t, o) {
+  if (!isDuck(kind)) return gullRun(kind, P, t, o, true);
+  // the duck: a short crouch, then a jump almost straight up off the water, then a climbing flight
+  const swim = base(kind, 'swim'), tk = base(kind, 'takeoff');
+  const c = sm(0, 0.35, t), j = sm(0.35, 0.85, t), cl = sm(0.85, 2.2, t);
+  let p = blend(swim, tk, c);
+  p.wing = blend(swim.wing, { elev: -85, fold: 0.15, sweep: -15, roll: 0, glide: 0, dip: 0 }, c);
+  if (t > 0.35) { const fl = flyPose(kind, P, t, 1.25); p.wing = blend(p.wing, fl.wing, sm(0.35, 0.5, t)); }
+  p = blend(p, Object.assign(flyPose(kind, P, t, 1.1), { pitch: lerp(48, 22, cl) + P.flyPitch }), cl);
+  const u = 0.42 * P.jumpH * j + 0.6 * cl * cl;
+  const f = 0.25 * j + 0.35 * (t > 0.85 ? (t - 0.85) ** 2 : 0) * P.speed;
+  const splash = sm(0.3, 0.4, t) * (1 - sm(0.45, 0.8, t));
+  return { p, pos: at(o, f, u), yaw: o.yaw, splash };
 } };
-A.takeoffGround = { name: 'Взлёт с земли', where: 'land', dur: 4, loop: false, f(kind, P, t, o) {
-  const d = isDuck(kind);
-  const st = base(kind, 'stand');
-  if (!d) {
-    // gull: two or three running steps with beating wings, a push-off and a jump into the air
-    const run = 1 - sm(0.95, 1.25, t), cl = sm(1.0, 3.0, t);
-    let p = flyPose(kind, P, t, 1.15);
-    const ph = frac(t * 2.6);
-    const a = stepFoot(ph, 16, 4, 0.45), b = stepFoot(frac(ph + 0.5), 16, 4, 0.45);
-    const runP = Object.assign(base(kind, 'stand'), { pitch: 18, pos: [0, st.pos[1] - 1.5] });
-    runP.feet = [[2 + a.x, a.y], [2 + b.x, b.y]]; runP.toe = [a.toe, b.toe]; runP.onGround = 1;
-    runP.wing = p.wing; runP.neck = runP.neck.map((v) => v - 18); runP.head -= 6;
-    p = blend(p, runP, run);
-    p.wing = Object.assign({}, p.wing, { elev: Math.min(p.wing.elev, lerp(5, 60, sm(1.3, 2.2, t))), dip: Math.min(p.wing.dip, lerp(6, 40, sm(1.3, 2.2, t))) });
-    const f = 0.35 * t * t * P.speed, u = (0.3 * P.jumpH) * sm(0.95, 1.4, t) + 0.6 * cl * cl;
-    return { p, pos: at(o, f, u), yaw: o.yaw };
-  }
-  const c = sm(0, 0.3, t), j = sm(0.3, 0.7, t), cl = sm(0.7, 2.4, t);
-  let p = blend(st, Object.assign(base(kind, 'stand'), { pitch: st.pitch + 12, pos: [0, st.pos[1] - 2.5] }), c * (1 - j));
-  p.wing = blend(st.wing, { elev: -85, fold: 0.15, sweep: -15, roll: 0, glide: 0, dip: 0 }, c);
+A.takeoffGround = { name: 'Взлёт с земли', where: 'land', dur: 4.5, loop: false, f(kind, P, t, o) {
+  if (!isDuck(kind)) return gullRun(kind, P, t, o, false);
+  // mallard: crouch — push-off with the wings flung up — near-vertical climb on full beats — level off
+  const st = base(kind, 'stand'), tk = base(kind, 'takeoff');
+  const crouch = Object.assign(base(kind, 'stand'), { pitch: st.pitch + 10, pos: [0, st.pos[1] - 1.5], neck: st.neck.map((v) => v - 18), neckScale: 0.85, head: st.head - 6 });
+  crouch.wing = { elev: 72, fold: 0.92, sweep: 0, roll: 0, glide: 0, dip: 0 };
+  const c = sm(0, 0.3, t), push = sm(0.3, 0.45, t), beats = sm(0.45, 0.6, t), lvl = sm(1.25, 2.3, t);
+  let p = blend(st, crouch, c);
   if (t > 0.3) {
-    const fl = flyPose(kind, P, t, 1.2);
-    p = blend(p, fl, sm(0.3, 0.75, t));
-    p.pitch = lerp(p.pitch, 35 + P.flyPitch, sm(0.3, 0.5, t) * (1 - cl)) + cl * 10;
-    p.feet = blend(p.feet, base(kind, 'takeoff').feet, sm(0.35, 0.8, t));
+    const up = Object.assign(base(kind, 'stand'), { pitch: 45, pos: [0, st.pos[1] + 1.5], neck: [80, 70, 40], head: 0 });
+    up.wing = { elev: -88, fold: 0.1, sweep: -12, roll: 0, glide: 0, dip: -6 };
+    up.feet = st.feet; up.toe = [-20, -30];
+    p = blend(p, up, push);
   }
-  const u = (0.28 * P.jumpH) * j + 0.7 * cl * cl;
-  p.wing.elev = Math.min(p.wing.elev, lerp(25, 60, sm(0.5, 1.6, t)));     // no wing strokes into the ground
-  const f = 0.1 * j + 0.35 * (t > 0.7 ? (t - 0.7) ** 2 : 0) * P.speed;
+  if (t > 0.45) {
+    const climb = flyPose(kind, P, t - 0.45, 1.3);
+    climb.wing.elev = Math.min(climb.wing.elev, lerp(-20, 70, sm(0.55, 0.85, t)));   // first downstroke while still low: not into the ground
+    climb.pitch = 55; climb.feet = tk.feet.map((q) => [q[0] + 2, q[1]]); climb.toe = tk.toe; climb.tail = -20; climb.tailFan = 0.8;
+    climb.neck = [70, 50, 25]; climb.head = -4; climb.neckLow = 0.5;
+    p = blend(p, climb, beats);
+    p = blend(p, Object.assign(flyPose(kind, P, t - 0.45, 1.1)), lvl);
+  }
+  const u = 0.1 * push + (0.9 * P.jumpH) * sm(0.4, 1.1, t) + 0.35 * lvl * lvl;
+  const f = 0.15 * sm(0.45, 1.3, t) + 0.5 * (t > 1.25 ? (t - 1.25) ** 2 : 0) * P.speed;
   return { p, pos: at(o, f, u), yaw: o.yaw };
 } };
 function landing(kind, P, t, o, water) {
@@ -245,6 +245,7 @@ function landing(kind, P, t, o, water) {
     const k = t / tTouch;
     f = -2.6 * (1 - k) * (1 - k * 0.3);
     u = 0.75 * (1 - sm(0, 1, k)) ** 1.3;
+    if (!water) { p.onGround = 1; p.groundY = -u * 100 / SPECIES[kind].k; }
   } else {
     const k = sm(tTouch, tStop + 0.5, t);
     p = blend(pre, sw, k);
@@ -274,8 +275,88 @@ function landing(kind, P, t, o, water) {
   void d;
   return { p, pos: at(o, f, u), yaw: o.yaw, splash };
 }
-A.landWater = { name: 'Посадка на воду', where: 'water', dur: 5.5, loop: false, f(kind, P, t, o) { return landing(kind, P, t, o, true); } };
-A.landGround = { name: 'Посадка на землю', where: 'land', dur: 5.0, loop: false, f(kind, P, t, o) { return landing(kind, P, t, o, false); } };
+function duckLandGround(kind, P, t, o) {
+  const st = base(kind, 'stand'), pre = base(kind, 'prelanding');
+  const tTouch = 2.5;
+  let p, f, u;
+  if (t < tTouch) {
+    const fl = sm(0.9, 1.5, t);
+    p = blend(flyPose(kind, P, t * 0.6), pre, fl);
+    // flare: body almost upright, tail fanned down, feet forward; 2-3 full beats swept forward brake in the air
+    p.pitch = lerp(lerp(p.pitch, 64, fl), 48, sm(1.9, tTouch, t)); p.tail = lerp(lerp(p.tail, -60, fl), 18, sm(1.9, tTouch, t)); p.tailFan = lerp(p.tailFan, 1, fl);
+    const fb = flap(kind, Object.assign({}, P, { upFold: 0.25 }), t - 1.2, 1.2);
+    const brake = Object.assign({}, fb.wing, { sweep: 22, roll: 10 });
+    p.wing = blend(base(kind, 'glide').wing, brake, sm(1.0, 1.4, t));
+    p.wing = blend(p.wing, { elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 }, sm(tTouch - 0.65, tTouch - 0.3, t));
+    const k = t / tTouch;
+    f = -2.4 * (1 - sm(0, 1, k * 0.9 + 0.1 * k));
+    u = 0.7 * Math.pow(1 - sm(0, 1, k), 1.2);
+    // the body is carried high: with the body upright the feet hang down to the ground at touch-down
+    p.pos = [0, lerp(p.pos[1], st.pos[1] + 11, fl)];
+    p.feet = blend(p.feet, [[st.feet[0][0] + 6, 0], [st.feet[1][0] + 4, 0.5]].map((q) => [q[0], q[1] - (u * 100 / SPECIES[kind].k)]), sm(1.8, tTouch, t));
+  } else {
+    const k = sm(tTouch, tTouch + 0.5, t);
+    p = blend(Object.assign(base(kind, 'stand'), { pitch: 44, pos: [0, st.pos[1] + 8] }), st, k);
+    // one or two steps by inertia while the raised wings fold straight away
+    if (t < tTouch + 0.45) {
+      const ph = (t - tTouch) * 2.6, a = stepFoot(ph, 9, 2.5, 0.5), b = stepFoot(ph + 0.5, 9, 2.5, 0.5);
+      p.feet = blend([[a.x + 1, a.y], [b.x + 1, b.y]], st.feet, sm(tTouch + 0.2, tTouch + 0.45, t)); p.toe = [a.toe, b.toe];
+    }
+    p.onGround = 1;
+    const fs = sm(tTouch + 0.05, tTouch + 0.95, t);
+    p.wing = blend({ elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 }, foldPose(SPECIES[kind], fs).wing, sm(tTouch, tTouch + 0.15, t));
+    p.wing = Object.assign({}, foldPose(SPECIES[kind], fs).wing, fs > 0.02 ? {} : p.wing);
+    if (t > tTouch + 1.0 && t < tTouch + 1.5) p.tail += 6 * Math.sin((t - tTouch) * 30) * (1 - sm(tTouch + 1.2, tTouch + 1.5, t));
+    f = 0.18 * sm(tTouch, tTouch + 0.5, t); u = 0;
+  }
+  return { p, pos: at(o, f, u), yaw: o.yaw };
+}
+// landing on the water: the speed is lost in the air (flare, a few beats forward), at touch-down the wings are
+// already up and fold at once, the bird slides on by inertia and stops smoothly
+const LW = { tTouch: 2.3, v0: 1.5, vT: 0.75, slide: 1.4 };
+function lwSpeed(t) {
+  const { tTouch, v0, vT, slide } = LW;
+  if (t < 1.1) return v0;
+  if (t < tTouch) return lerp(v0, vT, sm(1.1, tTouch, t));
+  const u = Math.min(1, (t - tTouch) / slide);
+  return vT * (1 - u) * (1 - u);   // inertia on the water
+}
+function lwDist(t) {   // distance from the touch-down point (negative before it)
+  const n = 60, a = Math.min(t, LW.tTouch), b = Math.max(t, LW.tTouch), h = (b - a) / n;
+  let s = 0; for (let i = 0; i < n; i++) s += lwSpeed(a + (i + 0.5) * h) * h;
+  return t < LW.tTouch ? -s : s;
+}
+function waterLanding(kind, P, t, o) {
+  const pre = base(kind, 'prelanding'), sw = base(kind, 'swim'), tT = LW.tTouch;
+  pre.pos = [pre.pos[0], sw.pos[1] + 4];
+  let p, u, splash = 0;
+  const raised = { elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 };
+  if (t < tT) {
+    const fl = sm(1.0, 1.7, t);
+    p = blend(flyPose(kind, P, t * 0.6), pre, fl);
+    // braking beats swept forward while the speed drops, then the wings go up over the back
+    const fb = flap(kind, Object.assign({}, P, { upFold: 0.25 }), t - 1.1, 1.15);
+    p.wing = blend(base(kind, 'glide').wing, Object.assign({}, fb.wing, { sweep: 20, roll: 10 }), sm(1.0, 1.3, t));
+    p.wing = blend(p.wing, raised, sm(tT - 0.45, tT - 0.1, t));
+    u = 0.8 * Math.pow(Math.max(0, 1 - t / tT), 0.75);   // stays in the air until touch-down
+  } else {
+    const k = sm(tT, tT + 0.6, t);
+    p = blend(pre, sw, k);
+    // the body settles into the water with a small dip while it slides
+    const dip = Math.sin(Math.PI * Math.min(1, (t - tT) / 0.7)) * 1.5;
+    p.pos = [p.pos[0], lerp(pre.pos[1] - 4, sw.pos[1] + P.waterLine, sm(tT, tT + 0.4, t)) - dip];
+    p.pitch = lerp(p.pitch, sw.pitch, sm(tT, tT + 0.8, t));
+    const fs = sm(tT + 0.05, tT + 0.95, t);
+    p.wing = fs < 0.01 ? raised : foldPose(SPECIES[kind], fs).wing;
+    const v = lwSpeed(t);
+    splash = 1.6 * v / LW.vT * (1 - sm(tT + 0.5, tT + 1.2, t));
+    u = 0;
+    if (t > tT + 1.1 && t < tT + 1.7) p.tail += 6 * Math.sin((t - tT) * 30) * (1 - sm(tT + 1.3, tT + 1.7, t));
+  }
+  return { p, pos: at(o, lwDist(t), u), yaw: o.yaw, splash };
+}
+A.landWater = { name: 'Посадка на воду', where: 'water', dur: 5.5, loop: false, f(kind, P, t, o) { return waterLanding(kind, P, t, o); } };
+A.landGround = { name: 'Посадка на землю', where: 'land', dur: 5.0, loop: false, f(kind, P, t, o) { return isDuck(kind) ? duckLandGround(kind, P, t, o) : landing(kind, P, t, o, false); } };
 A.fold = { name: 'Складывание крыльев', where: 'land', dur: 4, loop: true, f(kind, P, t, o) {
   const s = sm(0.3, 3.2, t);
   const p = normalize(SPECIES[kind], Object.assign(foldPose(SPECIES[kind], s), { onGround: 1 }));
@@ -293,16 +374,35 @@ A.oneleg = { name: 'На одной ноге', where: 'land', dur: 8, loop: true
   p.pos = [p.pos[0], p.pos[1] + 0.12 * br]; p.roll += 0.6 * Math.sin(t * 0.8); p.neckYaw = 20 * Math.sin(t * 0.5);
   return { p, pos: at(o, 0, 0), yaw: o.yaw };
 } };
-A.preen = { name: 'Чистит перья', where: 'land', dur: 8, loop: true, f(kind, P, t, o) {
+// preening: bouts in random order (right side, left side, breast); the same side can come several times in a row;
+// the order and lengths are fixed per bout number, so pause and frame stepping replay exactly
+const hsh = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+function preenBout(t) {
+  let t0 = 0;
+  for (let k = 0; k < 400; k++) {
+    const dur = 1.5 + 1.5 * hsh(k * 3 + 1), gap = 0.3 + 1.2 * hsh(k * 3 + 2), r = hsh(k * 3 + 3);
+    if (t < t0 + dur + gap) return { k, side: r < 0.4 ? 1 : (r < 0.8 ? -1 : 0), u: t - t0, dur };
+    t0 += dur + gap;
+  }
+  return { k: 0, side: 1, u: 0, dur: 1 };
+}
+A.preen = { name: 'Чистит перья', where: 'land', dur: 600, loop: true, f(kind, P, t, o) {
   const p = base(kind, 'stand');
-  // right side, a pause, then the left side: the neck goes back over the shoulder on the outside,
-  // the wing on that side is lifted a little and the bill works along it in short nibbles
-  const k1 = sm(0.4, 1.1, t) * (1 - sm(3.0, 3.7, t)), k2 = sm(4.3, 5.0, t) * (1 - sm(6.9, 7.6, t));
-  p.preen = Math.max(k1, k2); p.preenSide = k2 > k1 ? -1 : 1; p.nib = t;
-  const lift = { elev: 70, fold: 0.9, sweep: 0, roll: 0, glide: 0, dip: 0 };
-  if (k1 > 0) p.wing = blend(p.wing, lift, k1);
-  if (k2 > 0) { p.wingL = blend(p.wing, lift, k2); p.wingSep = 1; }
-  p.pitch += 3 * p.preen; p.tail += 4 * p.preen;
+  const b = preenBout(t + 0.4);
+  const k = sm(0, 0.35, b.u) * (1 - sm(b.dur - 0.35, b.dur, b.u));
+  p.nib = t;
+  if (b.side === 0) {
+    // the breast: the head goes down in front, the bill works in the breast feathers
+    p.neck = p.neck.map((v, i) => lerp(v, [55, -10, -70][i], k));
+    p.head = lerp(p.head, -95, k) + 8 * k * Math.sin(t * 9);
+    p.neckScale = lerp(p.neckScale, 0.9, k);
+  } else {
+    p.preen = k; p.preenSide = b.side;
+    const lift = { elev: 70, fold: 0.9, sweep: 0, roll: 0, glide: 0, dip: 0 };
+    if (b.side > 0) p.wing = blend(p.wing, lift, k);
+    else { p.wingL = blend(p.wing, lift, k); p.wingSep = 1; }
+    p.pitch += 3 * k; p.tail += 4 * k;
+  }
   return { p, pos: at(o, 0, 0), yaw: o.yaw };
 } };
 
