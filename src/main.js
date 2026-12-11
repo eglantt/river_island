@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.64 alpha';
+const VERSION = '0.0.65 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -46,7 +46,7 @@ const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadow
 const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast', 'partly'], overcast: ['partly', 'rain', 'fog'], fog: ['clear', 'partly'], rain: ['overcast', 'storm', 'partly'], storm: ['rain'] };
 
 // ---------- settings ----------
-const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false };
+const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false, cap: 0 };
 let S = Object.assign({}, DEF);
 const SKEY = DEMO ? (DEMO.key || 'wind-demo-settings') : 'island-settings';
 try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
@@ -68,6 +68,9 @@ const sun = new THREE.DirectionalLight(0xffffff, 2); scene.add(sun, sun.target);
 // between two lights (the old and the new direction), so the shadows stand still and never jump.
 const sun2 = new THREE.DirectionalLight(0xffffff, 0); scene.add(sun2, sun2.target); sun2.shadow.autoUpdate = false;
 const SH = { L: [sun, sun2], a: 0, k: 1, t: 0, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false };
+// (0.0.65) the simplified crowns exist only for the shadow maps: shown just while they are drawn (the scene's own
+// draw list is made before that, so the camera never sees them)
+if (renderer) { const sm = renderer.shadowMap, f0 = sm.render.bind(sm); sm.render = (...a) => { const px = world ? world.shadowProxies : []; for (const o of px) o.visible = true; f0(...a); for (const o of px) o.visible = false; }; }
 const hemi = new THREE.HemisphereLight(0xbfd8ff, 0x334422, 1); scene.add(hemi);
 // lightning bolt
 const bolts = createLightning(scene, U);
@@ -452,7 +455,7 @@ $('close').addEventListener('click', closePanel);
 const fmt = (h) => { const m = Math.floor((h % 1) * 60); return `${String(Math.floor(h) % 24).padStart(2, '0')}:${String(m).padStart(2, '0')}`; };
 function seg(id, val) { document.querySelectorAll(`#${id} button`).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(val)))); }
 function syncUI() {
-  seg('speed', S.cycle); $('pause').checked = S.paused; seg('wx', S.weather); seg('qual', S.quality); seg('mode', S.mode);
+  seg('speed', S.cycle); $('pause').checked = S.paused; seg('wx', S.weather); seg('qual', S.quality); seg('mode', S.mode); seg('fcap', S.cap || 0);
   $('hour').value = S.hour; $('hourval').textContent = fmt(S.hour); $('auto').checked = S.auto; $('wind').value = S.wind; $('vol').value = S.volume;
   $('showclock').checked = S.clock; $('showfps').checked = S.fps; $('camp').checked = !!S.camp;
   $('qnote').textContent = S.quality === 'auto' ? `Сейчас: ${Q.name.toLowerCase()}` : '';
@@ -468,6 +471,8 @@ $('wind').addEventListener('input', (e) => { S.wind = +e.target.value; save(); }
 $('vol').addEventListener('input', (e) => { S.volume = +e.target.value; save(); });
 $('showclock').addEventListener('change', (e) => { S.clock = e.target.checked; save(); });
 $('showfps').addEventListener('change', (e) => { S.fps = e.target.checked; save(); });
+// (0.0.65) frame limit: 30 frames a second, each frame held for exactly two refreshes of a 60 Hz screen
+$('fcap').addEventListener('click', (e) => { const v = e.target.dataset && e.target.dataset.v; if (v == null) return; S.cap = +v; save(); syncUI(); });
 let camTaps = [];
 $('camhead').addEventListener('pointerdown', (e) => {
   e.preventDefault(); const now = performance.now(); camTaps = camTaps.filter((t) => now - t < 2000); camTaps.push(now);
@@ -510,7 +515,7 @@ function autoQuality(dt) {
   if (autoDone || !started) return;
   autoT += dt; autoFrames++;
   if (autoT > 5) {
-    const fps = autoFrames / autoT; autoT = 0; autoFrames = 0;
+    const fps = autoFrames / autoT * (S.cap ? 60 / S.cap : 1); autoT = 0; /* (0.0.65) with the frame limit on, judged as if it were off */ autoFrames = 0;
     if (fps < 40 && tierKey === 'high') { tierKey = 'med'; Q = tier('med'); rebuildSoon(); }
     else if (fps < (coarse ? 33 : 27) && tierKey === 'med') { tierKey = 'low'; Q = tier('low'); rebuildSoon(); autoDone = true; }
     else if (fps < 24 && tierKey === 'low') { Q = Object.assign({}, Q, { scale: 0.72 }); applyRenderQuality(); autoDone = true; }
@@ -534,7 +539,12 @@ addEventListener('resize', () => applyRenderQuality());
 // ---------- loop ----------
 const dbs = new THREE.Vector2(); let hintT = 0;
 let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
+let capLast = 0;
 function frame(now) {
+  // the frame limit: skip the refreshes in between (a 4 ms allowance, so a frame due a little early is not pushed to
+  // the third refresh); dt below is the real time since the last drawn frame, so every speed stays as it was
+  if (S.cap && now - capLast < 1000 / S.cap - 4) { requestAnimationFrame(frame); return; }
+  capLast = now;
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   gameTime += dt * (DEMO ? DEMO.timeScale : 1); U.uTime.value = (gameTime + (DEMO ? DEMO.tOff : 0)) % 3600;
   if (!S.paused) {

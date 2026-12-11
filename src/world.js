@@ -716,7 +716,7 @@ export function buildWorld(seed, Q) {
     }
   }
   // a dead snag lying half in the water: skeleton grown upright, broken, then laid down
-  const snagList = [], perchList = [];
+  const snagList = [], perchList = [], shadowProxies = [], SPX = { step: 3, k: 1.45 };
   // (11.12) every stone keeps a copy of its shape: the player can step up onto the (low) stones, and plants keep off them
   const stones = [], stoneRay = new THREE.Raycaster(), stoneDown = new THREE.Vector3(0, -1, 0), stoneMat = new THREE.MeshBasicMaterial();
   const stoneTop = (x, z) => {
@@ -962,6 +962,15 @@ export function buildWorld(seed, Q) {
         LG[kd].setAttribute('iWC', new THREE.InstancedBufferAttribute(Cc, 2)); LG[kd].setAttribute('iWD', new THREE.InstancedBufferAttribute(D, 3));
       }
       im.userData.leaf = true; im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = true; im.receiveShadow = true; group.add(im);
+      // (0.0.65) the crowns' shadows come from a lighter stand-in: every third leaf card, 1.45x larger. It is hidden
+      // and shown only while the shadow maps are drawn (main.js); the leaves themselves cast none. Thousands of small
+      // cards in the shadow map were what pushed the frame past 16.7 ms near the island (the camera judder)
+      if (Q.shadows) {
+        const n = Math.ceil(L.length / SPX.step), px = new THREE.InstancedMesh(LG[kd], leafMatI, n), sc = new THREE.Matrix4().makeScale(SPX.k, SPX.k, SPX.k);
+        for (let i = 0, j = 0; i < L.length; i += SPX.step, j++) px.setMatrixAt(j, L[i][0].clone().multiply(sc));
+        px.instanceMatrix.needsUpdate = true; px.castShadow = true; px.receiveShadow = false; px.visible = false; px.userData.shadowProxy = kd;
+        px.computeBoundingSphere(); group.add(px); shadowProxies.push(px); im.castShadow = false;
+      }
     }
     // the camp's clearing, chosen right after the trees (before bushes and stones, which keep out of it): flat open
     // ground, the tent 2.8 m clear of trunks, the fire ~4 m in front of the door and well out from under every crown
@@ -1873,7 +1882,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop };
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
 }
 
 export function disposeGroup(g) {
