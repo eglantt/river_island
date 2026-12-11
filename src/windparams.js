@@ -21,8 +21,8 @@ export function makeGustCPU(noise, U) {
     return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
   };
   return (x, z) => {
-    const W = U.uWP.value, d = U.uWindDir.value, t = U.uTime.value, w = U.uWind.value, sz = Math.max(W[2].z, 2), sp = W[2].w * (0.3 + w);
-    const qx = (x - d.x * t * sp) / sz, qz = (z - d.y * t * sp) / sz;
+    const W = U.uWP.value, G = U.uPhG.value, sz = Math.max(W[2].z, 2); // (0.0.67) the gust field's drift, as in the shader
+    const qx = (x - G.x) / sz, qz = (z - G.y) / sz;
     const g = B(qx, qz) * 0.65 + B(qx * 2.3 + 0.37, qz * 2.3 + 0.37) * 0.35, c = 0.5 - 0.5 * Math.min(1, Math.max(0.05, W[4].w)) * 0.6;
     const s = Math.min(1, Math.max(0, (g - (c - 0.05)) / (1 - 2 * c + 0.1))); return s * s * (3 - 2 * s);
   };

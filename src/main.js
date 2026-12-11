@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.66 alpha';
+const VERSION = '0.0.67 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -539,6 +539,17 @@ addEventListener('resize', () => applyRenderQuality());
 // ---------- loop ----------
 const dbs = new THREE.Vector2(); let hintT = 0;
 let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
+// (0.0.67) the wind's phases run on a frame at a time at the speed the wind has now (see U.uPhA in shaders.js), so the
+// wind slider and the weather change only how fast things swing from now on; they start again with the hourly wrap
+// of uTime, as the swings did before
+function windPhases(dg, wrap) {
+  const A = U.uPhA.value, B = U.uPhB.value, G = U.uPhG.value, C = U.uPhC.value, W = U.uWP.value, w = U.uWind.value, d = U.uWindDir.value;
+  if (wrap) { A.set(0, 0, 0, 0); B.set(0, 0, 0, 0); G.set(0, 0, 0, 0); C.set(0, 0, 0, 0); }
+  const gs = W[2].w * (0.3 + w) * dg;
+  A.x += (0.6 + 0.8 * w) * dg; A.y += dg / Math.max(W[0].z, 0.5); A.z += (2 + 3.5 * w) * dg; A.w += (1.5 + 2 * w) * dg;
+  B.x += W[2].x * dg; B.y += (0.035 + w * 0.03) * dg; B.z += (5 + 6 * w) * dg; B.w += (8 + 5 * w) * dg;
+  G.x += d.x * gs; G.y += d.y * gs; G.z += d.x * 0.075 * dg; G.w += d.y * 0.075 * dg; C.x += d.x * 0.01 * dg; C.y += d.y * 0.01 * dg;
+}
 let capLast = 0;
 function frame(now) {
   // the frame limit: skip the refreshes in between (a 4 ms allowance, so a frame due a little early is not pushed to
@@ -546,7 +557,9 @@ function frame(now) {
   if (S.cap && now - capLast < 1000 / S.cap - 4) { requestAnimationFrame(frame); return; }
   capLast = now;
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  gameTime += dt * (DEMO ? DEMO.timeScale : 1); U.uTime.value = (gameTime + (DEMO ? DEMO.tOff : 0)) % 3600;
+  const dg = dt * (DEMO ? DEMO.timeScale : 1), t0 = U.uTime.value;
+  gameTime += dg; U.uTime.value = (gameTime + (DEMO ? DEMO.tOff : 0)) % 3600;
+  windPhases(dg, U.uTime.value < t0);
   if (!S.paused) {
     const prev = S.hour; S.hour += dt * 24 / (S.cycle * 60);
     if (S.hour >= 24) { S.hour -= 24; S.day++; }

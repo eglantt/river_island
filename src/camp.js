@@ -172,17 +172,23 @@ export function createCamp(world, Q, scene, coarse) {
   const fireG = new THREE.Group(); fireG.position.copy(fireP); group.add(fireG);
   {
     const acc = new Acc(), cS = C('#7d776d'), cS2 = C('#5f5a52'), cLog = C('#3a2c20'), cChar = C('#141210');
+    // (0.0.67) the pit follows the ground: every stone, the foot of every log and every point of the ash sit on the
+    // visible terrain where they are (the clearing can slope; flat at the centre's height, the stones on the uphill
+    // side sank into the earth and those downhill floated)
+    const G = world.Hmesh || H, gy = (x, z) => G(fireP.x + x, fireP.z + z) - fireP.y;
     const nS = 11;
     for (let k = 0; k < nS; k++) {
-      const a = k / nS * Math.PI * 2 + R() * 0.2, r = 0.42 + R() * 0.05, c = new THREE.Vector3(Math.cos(a) * r, 0.04, Math.sin(a) * r);
+      const a = k / nS * Math.PI * 2 + R() * 0.2, r = 0.42 + R() * 0.05, c = new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r);
+      c.y = Math.min(gy(c.x - 0.07, c.z), gy(c.x + 0.07, c.z), gy(c.x, c.z - 0.07), gy(c.x, c.z + 0.07)) + 0.035;
       const base = R() < 0.5 ? cS : cS2;
       acc.add(blobGeo(N, c, 0.08 + R() * 0.05, 0.7, 1, 0.25), (v, n) => tmp.copy(base).multiplyScalar(0.7 + 0.35 * Math.max(0, n.y) - 0.25 * sm(0.4, 0.2, Math.hypot(v.x, v.z))), () => 0);
     }
     for (let k = 0; k < 5; k++) {
-      const a = k / 5 * Math.PI * 2 + 0.3, p0 = new THREE.Vector3(Math.cos(a) * 0.34, 0.02, Math.sin(a) * 0.34), p1 = new THREE.Vector3(Math.cos(a) * 0.05, 0.3 + R() * 0.06, Math.sin(a) * 0.05);
+      const a = k / 5 * Math.PI * 2 + 0.3, p0 = new THREE.Vector3(Math.cos(a) * 0.34, gy(Math.cos(a) * 0.34, Math.sin(a) * 0.34) + 0.02, Math.sin(a) * 0.34), p1 = new THREE.Vector3(Math.cos(a) * 0.05, 0.3 + R() * 0.06, Math.sin(a) * 0.05);
       acc.add(limbGeo(p0, p1, 0.045, 0.03, 6, 2), (v) => tmp.copy(cLog).lerp(cChar, sm(0.08, 0.25, v.y)), () => 0);
     }
-    const ash = new THREE.CircleGeometry(0.38, 16); ash.rotateX(-Math.PI / 2); ash.translate(0, 0.012, 0);
+    const ash = new THREE.RingGeometry(0.001, 0.38, 24, 4); ash.rotateX(-Math.PI / 2); // rings of points, not only the rim: the ash bends with the ground
+    { const P = ash.attributes.position; for (let i = 0; i < P.count; i++) P.setY(i, gy(P.getX(i), P.getZ(i)) + 0.012); ash.computeVertexNormals(); }
     acc.add(ash, (v) => tmp.setRGB(0.09, 0.085, 0.08).multiplyScalar(1 + 0.6 * N.n2(v.x * 12, v.z * 12)), () => 0);
     const m = new THREE.Mesh(acc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0)); m.receiveShadow = true; fireG.add(m);
   }

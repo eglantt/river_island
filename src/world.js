@@ -99,8 +99,8 @@ function foliageMats(Q) {
 }
 export function buildWorld(seed, Q) {
   let Hmesh = null;
-  let world_bake = () => {}, world_dispose = () => {};
-  const bushList = [], demoPts = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
+  let world_bake = () => {}, world_dispose = () => {}, bushImpGeo = null;
+  const bushList = [], demoPts = [], poplarPts = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
   // Each block of the world draws from its own random stream that depends only on the seed (never on the quality
   // preset): a quality-dependent count in one block (leaves, grass blades...) must not shift what comes after it.
   const stream = (k) => rng(((seed ^ Math.imul(0x9e3779b1, k + 1)) >>> 0) || 1), sec = (k) => { Rsrc = stream(k); };
@@ -480,6 +480,10 @@ export function buildWorld(seed, Q) {
   const barkTex = { rough: makeBark('rough'), birch: makeBark('birch') };
   const barkAcc = { rough: new TexAcc(), birch: new TexAcc() };
   const leafInst = { oak: [], birch: [], willow: [] };
+  // (0.0.67) where a tree being grown puts its bark, twigs and leaves (SINK; null: the island's shared meshes). The two
+  // poplars on the far bank go to their own meshes without shadows, like the rest of the bank forest; the models
+  // photographed for the far broadleaf impostors go to their own too. HOVR fixes a tree's height.
+  let SINK = null, HOVR = 0; const sinkNS = { bark: { rough: new TexAcc(), birch: new TexAcc() }, trunk: new Acc(), leaves: [] };
   const V3 = THREE.Vector3, _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _bx = new V3(), _by = new V3(), _bz = new V3();
   // species: trunk height, crown envelope, growth parameters
   const SPEC = {
@@ -501,7 +505,7 @@ export function buildWorld(seed, Q) {
   const deadTint = new THREE.Color(1.32, 1.3, 1.26);
   // grow a skeleton for a species at local origin (base), returns {nodes, height}
   function skeleton(kind, base, lean) {
-    const S = SPEC[kind], height = S.h[0] + R() * (S.h[1] - S.h[0]);
+    const S = SPEC[kind], hR = R(), height = HOVR || S.h[0] + hR * (S.h[1] - S.h[0]);
     const trunk = []; let p = base.clone(), d = lean.clone();
     const tl = height * S.trunkF * (kind === 'willow' || kind === 'oak' ? 0.85 + R() * 0.3 : 1), ns = Math.max(3, Math.round(tl / 0.4));
     for (let i = 0; i <= ns; i++) {
@@ -548,15 +552,15 @@ export function buildWorld(seed, Q) {
     trunkAcc.add(capDisc(p0, t0, r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, t0, r0, weather), () => 0);
   }
   function emitBark(nodes, S, bt, colorFn, swayT, seed, wcFn) {
-    const emit = (g, nd) => { if (wcFn && WCTX.on) WCTX.cur = wcFn(nd); barkAcc[bt].add(g, colorFn(nd), swayT, 1, 1); }; emit.count = 0;
-    emit.cap = (g, nd) => { const u = g.userData; trunkAcc.add(g, woodEnd(u.c, u.axis, u.r, 0.12, u.broken), () => 0); };
+    const emit = (g, nd) => { if (wcFn && WCTX.on) WCTX.cur = wcFn(nd); (SINK ? SINK.bark : barkAcc)[bt].add(g, colorFn(nd), swayT, 1, 1); }; emit.count = 0;
+    emit.cap = (g, nd) => { const u = g.userData; (SINK ? SINK.trunk : trunkAcc).add(g, woodEnd(u.c, u.axis, u.r, 0.12, u.broken), () => 0); };
     skeletonTubes(nodes, { noise: barkNoise, irr: S.irr, seed, flare: S.flare, flareK: S.flareK, twist: 0.12, uvScale: 0.6 }, emit);
   }
   function addRoots(base, S, bt, colorFn, n, swayT) {
     for (let k = 0; k < n; k++) {
       const [P, Rr] = rootPath(R, H, base.clone().add(new V3(0, 0.3, 0)), k / n * 6.28 + R() * 0.6, S.rBase * (0.38 + R() * 0.15), 1.2 + R() * 1.3);
       const g = tube(P, Rr, { noise: barkNoise, irr: 0.12, seed: k * 5.1 + base.x, uvScale: 0.6 });
-      barkAcc[bt].add(g, colorFn(null), () => 0, 1, 1);
+      (SINK ? SINK.bark : barkAcc)[bt].add(g, colorFn(null), () => 0, 1, 1);
     }
   }
   // break off a few limbs: cut subtrees and leave a jagged stub
@@ -646,7 +650,7 @@ export function buildWorld(seed, Q) {
       const c = LCOL[Math.floor(R() * LCOL.length)].clone().multiplyScalar(ao * (0.88 + R() * 0.24) * 1.02);
       if (R() < 0.04 && kind !== 'willow') c.lerp(C('#b8a640'), 0.6);
       let wd = null; if (WCTX.on) { wd = [[], [], [], []]; wpush(wd, pos); }
-      leafInst[kind === 'poplar' ? 'birch' : kind].push([_m4.clone(), c, wd]);
+      (SINK ? SINK.leaves : leafInst[kind === 'poplar' ? 'birch' : kind]).push([_m4.clone(), c, wd]);
     };
     const total = Q.leaves * leafK * (kind === 'birch' ? 1.7 : kind === 'willow' ? 4.2 : 2.3);
     // weight outer nodes higher (the inside of a crown is shaded and bare)
@@ -712,7 +716,7 @@ export function buildWorld(seed, Q) {
     for (const [a0, a1, kd, wc] of twigs) {
       if (WCTX.on) WCTX.cur = wc;
       const r0 = kd === 'shoot' ? 0.006 : kd === 'btwig' ? 0.005 : 0.008, r1 = 0.003;
-      trunkAcc.add(limbGeo(a0, a1, r0, r1, 3, 1), () => (kd === 'shoot' ? woodC : kd === 'btwig' ? twigBirch : twigC), swayT);
+      (SINK ? SINK.trunk : trunkAcc).add(limbGeo(a0, a1, r0, r1, 3, 1), () => (kd === 'shoot' ? woodC : kd === 'btwig' ? twigBirch : twigC), swayT);
     }
   }
   // a dead snag lying half in the water: skeleton grown upright, broken, then laid down
@@ -850,8 +854,9 @@ export function buildWorld(seed, Q) {
       if (dead) tree(dead[0], dead[1], 'dead');
       islandTrees = { oak, bir, wil, dead, moved };
     }
-    // wind demo only: two poplars on the meadow of the far bank (there are no poplars in the game)
-    if (Q.wind2) for (const [xx, dd] of [[14, 5], [19.5, 6.5]]) { const sd = -cliffSide, zz = mz(xx) + sd * (hwAt(xx) + dd); tree(xx, zz, 'poplar'); demoPts.push([xx, zz, 'poplar']); }
+    // two poplars on the meadow of the far bank (first made for the wind demo; in the game since 0.0.52). (0.0.67) the
+    // second stands ~30 m on from the first, not 5.5 m; one 15 m tall, the other 18 m; neither casts a shadow
+    if (Q.wind2) for (const [xx, dd, hh] of [[14, 5, 18], [44, 7, 15]]) { const sd = -cliffSide, zz = mz(xx) + sd * (hwAt(xx) + dd); SINK = sinkNS; HOVR = hh; try { tree(xx, zz, 'poplar'); } finally { SINK = null; HOVR = 0; } demoPts.push([xx, zz, 'poplar']); poplarPts.push([xx, zz]); }
     sec(2);
     { // a snag lying half in the water at the edge of the sand bar
       const [sx, sz] = sbC(), dz = -sbSide;
@@ -949,9 +954,15 @@ export function buildWorld(seed, Q) {
       const m = new THREE.Mesh(barkAcc[bt].build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: barkTex[bt] }), 'barkT', 0.32));
       m.castShadow = true; m.receiveShadow = true; group.add(m);
     }
-    const LG = { oak: leafGeo(0.14, 0.055, 'oak'), birch: leafGeo(0.1, 0.045, 'oak'), willow: leafGeo(0.16, 0.038, 'willow') };
+    for (const bt of ['rough', 'birch']) { // the poplars: no shadows
+      if (!sinkNS.bark[bt].p.length) continue;
+      const m = new THREE.Mesh(sinkNS.bark[bt].build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: barkTex[bt] }), 'barkT', 0.32));
+      m.castShadow = false; m.receiveShadow = true; group.add(m);
+    }
+    const LG = { oak: leafGeo(0.14, 0.055, 'oak'), birch: leafGeo(0.1, 0.045, 'oak'), willow: leafGeo(0.16, 0.038, 'willow'), poplar: leafGeo(0.1, 0.045, 'oak') };
+    leafInst.poplar = sinkNS.leaves;
     const leafMatI = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'leafI', 0.32, { FOLI: '', LEAFI: '' });
-    for (const kd of ['oak', 'birch', 'willow']) {
+    for (const kd of ['oak', 'birch', 'willow', 'poplar']) {
       const L = leafInst[kd]; if (!L.length) continue;
       const im = new THREE.InstancedMesh(LG[kd], leafMatI, L.length);
       L.forEach(([mm, c], i) => { im.setMatrixAt(i, mm); im.setColorAt(i, c); });
@@ -965,7 +976,8 @@ export function buildWorld(seed, Q) {
       // (0.0.65) the crowns' shadows come from a lighter stand-in: every third leaf card, 1.45x larger. It is hidden
       // and shown only while the shadow maps are drawn (main.js); the leaves themselves cast none. Thousands of small
       // cards in the shadow map were what pushed the frame past 16.7 ms near the island (the camera judder)
-      if (Q.shadows) {
+      if (kd === 'poplar') im.castShadow = false;
+      else if (Q.shadows) {
         const n = Math.ceil(L.length / SPX.step), px = new THREE.InstancedMesh(LG[kd], leafMatI, n), sc = new THREE.Matrix4().makeScale(SPX.k, SPX.k, SPX.k);
         for (let i = 0, j = 0; i < L.length; i += SPX.step, j++) px.setMatrixAt(j, L[i][0].clone().multiply(sc));
         px.instanceMatrix.needsUpdate = true; px.castShadow = true; px.receiveShadow = false; px.visible = false; px.userData.shadowProxy = kd;
@@ -1209,7 +1221,7 @@ export function buildWorld(seed, Q) {
   const leafMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'leaf', 0.32, { LEAF: '' });
   const barkMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32);
   const addAcc = (acc, mat, cast = true) => { if (!acc.p.length) return; const m = new THREE.Mesh(acc.build(), mat); m.castShadow = cast; m.receiveShadow = true; group.add(m); };
-  addAcc(trunkAcc, barkMat); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, barkMat);
+  addAcc(trunkAcc, barkMat); addAcc(sinkNS.trunk, barkMat, false); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, barkMat);
   const folMat = FM.mk('foliage', 0.32), bushMat = FM.mk('bushfol', 0.32);
   for (const [acc, mat] of [[cardAcc, folMat], [bushCards, bushMat]]) {
     if (!acc.p.length) continue;
@@ -1471,6 +1483,7 @@ export function buildWorld(seed, Q) {
       }
       return acc.build();
     };
+    { const keepR = Rsrc; Rsrc = stream(5151); bushImpGeo = [bush(Q.bushCards), bush(Math.round(Q.bushCards * 0.8))]; Rsrc = keepR; } // (0.0.67) for the far bush impostors
     const bm = FM.mk('bankbush', 0.3), btint = new THREE.Color();
     const groups = [];
     for (let t = 0; t < 3000 && groups.length < Q.bankBush / 3; t++) {
@@ -1631,6 +1644,7 @@ export function buildWorld(seed, Q) {
         dummy.position.set(x, h, z); dummy.rotation.set((R() - 0.5) * 0.08, R() * 6.28, (R() - 0.5) * 0.08); dummy.scale.set(s, s * (0.85 + R() * 0.4), s); dummy.updateMatrix();
         const col = con ? new THREE.Color().setHSL(0.27 + R() * 0.06, 0.1 + R() * 0.14, 0.5 + R() * 0.1).multiplyScalar(2.15) : new THREE.Color().setHSL(0.2 + R() * 0.06, 0.12 + R() * 0.12, 0.45 + R() * 0.1).multiplyScalar(2.1);
         if (!far && firstRow(x, z)) row.push([x, z]);
+        if (poplarPts.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 25)) return null; // (0.0.67) clear of the poplars (after all the draws: the layout keeps)
         if (!far && bd < 30) forestNear.push([x, z, con ? 1 : 0]);
         return [dummy.matrix.clone(), col, bd];
       }
@@ -1657,12 +1671,44 @@ export function buildWorld(seed, Q) {
     // broadleaves as before
     const gen = (con, far, n) => { const L = []; for (let i = 0; i < n; i++) { const r = placeOne(con, far); if (r) L.push(r); } return L; };
     const decN = gen(false, false, Math.round(Q.forest * 0.45)), decFL = gen(false, true, Math.round(Q.far * 0.45));
-    meshes.dec = decV.map((g, v) => pairL(dtB, g, decN.filter((_, i) => i % decV.length === v)));
-    meshes.decF = pairL(dtB, decFar, decFL);
+    // (0.0.67) only the row by the water (< 30 m) keeps the 3D card crowns; every broadleaf beyond is an impostor (a
+    // picture always turned to the camera, photographed from 8 sides of a birch, an oak and a poplar grown like the
+    // island's trees): 2 triangles instead of 20–50 cards, so there can be many more of them
+    const DEC_NEAR = 30, decNear = decN.filter((r) => r[2] < DEC_NEAR), decImp = decN.filter((r) => r[2] >= DEC_NEAR).concat(decFL);
+    meshes.dec = decV.map((g, v) => pairL(dtB, g, decNear.filter((_, i) => i % decV.length === v)));
+    void decFar;
     // spruces: detailed geometry for the row near the water, impostors beyond
     const conAll = gen(true, false, Math.round(Q.forest * 0.55)).concat(gen(true, true, Math.round(Q.far * 0.55)));
     const NEAR = Q.spruceLv > 14 ? 30 : 26, conNear = conAll.filter((r) => r[2] < NEAR), conImp = conAll.filter((r) => r[2] >= NEAR);
     meshes.con = conV.map(([tg, g], v) => pairL(tg, g, conNear.filter((_, i) => i % conV.length === v)));
+    // (0.0.67) more forest beyond the row by the water, from a stream of its own (the rest keeps its layout): the bank
+    // above the cliff and behind it (40–300 m) about 4x as dense, the far background on both banks denser; bushes at
+    // the edge of the forest. Broadleaves and bushes as impostors, spruces into the spruce impostors.
+    const bushImp = [];
+    {
+      const RX = stream(4242), IMPC = 0.4, hsh = (x, z) => { const v = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return v - Math.floor(v); };
+      const put = (x, bd, side, kind) => {
+        const z = mz(x) + side * (hwAt(x) + bd); if (Math.abs(z) > 1150) return;
+        const h = H(x, z); if (h < 0.7) return;
+        if (N.fbm(x * 0.012, z * 0.012, 2) < -0.32) return; // the meadows stay open
+        if (poplarPts.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < 36)) return;
+        if (kind === 'bush') {
+          const s = 0.8 + RX() * 1.0; dummy.position.set(x, h - 0.1, z); dummy.rotation.set(0, RX() * 6.28, 0); dummy.scale.set(s, s, s); dummy.updateMatrix();
+          bushImp.push([dummy.matrix.clone(), new THREE.Color().setHSL(0.25 + (RX() - 0.5) * 0.06, 0.2 + RX() * 0.15, 0.45 + RX() * 0.1).multiplyScalar(2.1), bd]); return;
+        }
+        const con = RX() < sm(20, 160, bd) * 0.75 + 0.15, s = (0.75 + RX() * 0.7) * 1.1;
+        dummy.position.set(x, h, z); dummy.rotation.set((RX() - 0.5) * 0.08, RX() * 6.28, (RX() - 0.5) * 0.08); dummy.scale.set(s, s * (0.85 + RX() * 0.4), s); dummy.updateMatrix();
+        const col = con ? new THREE.Color().setHSL(0.27 + RX() * 0.06, 0.1 + RX() * 0.14, 0.5 + RX() * 0.1).multiplyScalar(2.15) : new THREE.Color().setHSL(0.2 + RX() * 0.06, 0.12 + RX() * 0.12, 0.45 + RX() * 0.1).multiplyScalar(2.1);
+        (con ? conImp : decImp).push([dummy.matrix.clone(), col, bd]);
+      };
+      const k = Q.far >= 900 ? 1 : Q.far >= 500 ? 0.65 : 0.35;
+      for (let i = 0; i < Math.round(330 * k); i++) put(cliffX + (RX() - 0.5) * 150, 40 + Math.pow(RX(), 1.3) * 260, cliffSide, 'tree'); // above and behind the cliff
+      for (let i = 0; i < Math.round(Q.far * 0.9); i++) put((RX() * 2 - 1) * 1050, 60 + Math.pow(RX(), 1.6) * 900, RX() < 0.5 ? -1 : 1, 'tree'); // the far background
+      for (let i = 0; i < Math.round(160 * k); i++) put(cliffX + (RX() - 0.5) * 150, 14 + RX() * 60, cliffSide, 'bush'); // the forest edge above the cliff
+      for (let i = 0; i < Math.round(Q.bankBush * 2); i++) put((RX() * 2 - 1) * 420, 28 + RX() * 90, RX() < 0.5 ? -1 : 1, 'bush'); // bushes along the far forest edges
+      // impostors are pictures of real-size trees: a size of their own (0.85–1.15), from the position (no draws)
+      for (const r of decImp) { const m = r[0], e = m.elements, x = e[12], z = e[14], hh = hsh(x, z), sc = 0.85 + 0.3 * hh; dummy.position.set(x, e[13], z); dummy.rotation.set(0, hh * 6.28 * 7, 0); dummy.scale.set(sc, sc * (0.9 + 0.2 * hsh(z, x)), sc); dummy.updateMatrix(); r[0] = dummy.matrix.clone(); r[1] = r[1].clone().multiplyScalar(IMPC); }
+    }
     // ---- impostors: each of the first variants baked from 8 directions x 2 elevations into an atlas ----
     const nIV = Math.min(3, conV.length), F = Q.atlas >= 512 ? 160 : Q.atlas >= 320 ? 112 : 72, IW = 8.5, IH = 14.4, IPY = 5.4, Fh = Math.round(F * IH / IW);
     const rtOpt = { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true };
@@ -1739,6 +1785,111 @@ export function buildWorld(seed, Q) {
       for (const m of [albF, albT, nrmF, nrmT]) m.dispose();
     };
     world_dispose = () => { rtA.dispose(); rtN.dispose(); };
+
+    // ---- (0.0.67) impostors of the broadleaves and the bushes: the same way as the spruces' (8 directions x 2
+    // elevations, an albedo and a normal atlas), the models given as lists of parts ----
+    const impSet = (key, variants, IW, IH, IPY, F) => {
+      const nV = variants.length, Fh = Math.round(F * IH / IW);
+      const A = new THREE.WebGLRenderTarget(8 * F, 2 * nV * Fh, { ...rtOpt, type: THREE.HalfFloatType }), Nr = new THREE.WebGLRenderTarget(8 * F, 2 * nV * Fh, rtOpt);
+      const q = new THREE.PlaneGeometry(IW, IH, 1, 1), n = q.attributes.position.count;
+      q.setAttribute('sway', new THREE.Float32BufferAttribute(new Float32Array(n), 1)); q.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+      const mat = (v) => {
+        const m = patch(new THREE.MeshLambertMaterial({ vertexColors: true, alphaTest: 0.5, alphaToCoverage: !!Q.bloom }), key + v, 0, { FOLI: '' });
+        const base = m.onBeforeCompile; m.customProgramCacheKey = () => key + v;
+        m.onBeforeCompile = (sh) => {
+          base(sh);
+          sh.uniforms.tAlb = { value: A.texture }; sh.uniforms.tNrm = { value: Nr.texture }; sh.uniforms.uVar = { value: v }; sh.uniforms.uNIV = { value: nV };
+          const VAR = 'varying vec2 vImpUv; varying vec2 vK; varying float vBl, vRowB; varying mat3 vRot;\n';
+          sh.vertexShader = VAR + sh.vertexShader.replace('#include <begin_vertex>', `vec3 transformed = vec3(position);
+            {
+              mat3 M = mat3(instanceMatrix);
+              vec3 pivW = (modelMatrix * instanceMatrix * vec4(0.0, ${IPY.toFixed(2)}, 0.0, 1.0)).xyz;
+              vec3 dl = normalize(inverse(M) * (cameraPosition - pivW));
+              float az = atan(dl.z, dl.x); if (az < 0.0) az += 6.2831853;
+              float fa = az / 6.2831853 * 8.0, k0 = floor(fa);
+              vBl = fa - k0; vK = vec2(mod(k0, 8.0), mod(k0 + 1.0, 8.0));
+              vRowB = smoothstep(0.12, 0.5, asin(clamp(dl.y, -1.0, 1.0)));
+              vec3 rt = normalize(cross(vec3(0.0, 1.0, 0.0), dl)), upv = cross(dl, rt);
+              transformed = vec3(0.0, ${IPY.toFixed(2)}, 0.0) + rt * position.x + upv * position.y;
+              vRot = mat3(normalize(M[0]), normalize(M[1]), normalize(M[2]));
+              vImpUv = uv;
+            }`);
+          sh.fragmentShader = VAR + 'uniform sampler2D tAlb, tNrm; uniform float uVar, uNIV;\nvec3 nTex;\n' + sh.fragmentShader.replace('#include <map_fragment>', `{
+              float rows = 2.0 * uNIV;
+              vec2 a0 = vec2((vK.x + vImpUv.x) / 8.0, (uVar * 2.0 + vImpUv.y) / rows), a1 = vec2((vK.y + vImpUv.x) / 8.0, a0.y);
+              vec2 b0 = a0 + vec2(0.0, 1.0 / rows), b1 = a1 + vec2(0.0, 1.0 / rows);
+              vec4 al = mix(mix(texture2D(tAlb, a0), texture2D(tAlb, a1), vBl), mix(texture2D(tAlb, b0), texture2D(tAlb, b1), vBl), vRowB);
+              vec4 nn = mix(mix(texture2D(tNrm, a0), texture2D(tNrm, a1), vBl), mix(texture2D(tNrm, b0), texture2D(tNrm, b1), vBl), vRowB);
+              nTex = normalize(nn.xyz / max(nn.a, 0.01) * 2.0 - 1.0);
+              diffuseColor.rgb *= al.rgb / max(nn.a, 0.01); diffuseColor.a *= nn.a;
+            }`).replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+            normal = normalize((viewMatrix * vec4(vRot * nTex, 0.0)).xyz);`);
+        };
+        return m;
+      };
+      // the parts: { geo, map, alpha (alpha-tested cards), leaves: instance matrices + colours, out: how much the normal
+      // leans out from the crown's centre (leaves and cards: like the 3D crowns), c: that centre }
+      const bake = (renderer) => {
+        const sc = new THREE.Scene(), cam = new THREE.OrthographicCamera(-IW / 2, IW / 2, IH / 2, -IH / 2, 1, 200), made = [];
+        const nrm = (pt) => new THREE.ShaderMaterial({
+          uniforms: { map: { value: pt.map || null }, uC: { value: pt.c || new V3() }, uOut: { value: pt.out || 0 } }, side: THREE.DoubleSide, defines: pt.alpha ? { ALPHA: '' } : {},
+          vertexShader: 'varying vec3 vN, vW; varying vec2 vU; void main(){ vec4 p = vec4(position, 1.0); vec3 n = normal;\n#ifdef USE_INSTANCING\n p = instanceMatrix * p; n = mat3(instanceMatrix) * n;\n#endif\n vN = n; vW = p.xyz; vU = uv; gl_Position = projectionMatrix * modelViewMatrix * p; }',
+          fragmentShader: 'uniform sampler2D map; uniform vec3 uC; uniform float uOut; varying vec3 vN, vW; varying vec2 vU; void main(){\n#ifdef ALPHA\n if (texture2D(map, vU).a < 0.5) discard;\n#endif\n vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0); n = normalize(mix(n, normalize(vW - uC + vec3(0.0, 1e-3, 0.0)), uOut)); gl_FragColor = vec4(n * 0.5 + 0.5, 1.0); }',
+        });
+        const alb = (pt) => new THREE.MeshBasicMaterial({ vertexColors: true, map: pt.map || null, alphaTest: pt.alpha ? 0.5 : 0, side: THREE.DoubleSide });
+        const prevRT = renderer.getRenderTarget(), prevCol = renderer.getClearColor(new THREE.Color()), prevA = renderer.getClearAlpha(), prevAuto = renderer.autoClear;
+        renderer.autoClear = false;
+        for (const [rt, mk] of [[A, alb], [Nr, nrm]]) {
+          renderer.setRenderTarget(rt); renderer.setClearColor(new THREE.Color(0, 0, 0), 0); rt.scissorTest = true;
+          rt.scissor.set(0, 0, rt.width, rt.height); rt.viewport.set(0, 0, rt.width, rt.height); renderer.setRenderTarget(rt); renderer.clear(true, true);
+          for (let v = 0; v < nV; v++) {
+            sc.clear();
+            for (const pt of variants[v]) {
+              const m = mk(pt); made.push(m);
+              if (pt.leaves) { const im = new THREE.InstancedMesh(pt.geo, m, pt.leaves.length); pt.leaves.forEach(([mm, c], i) => { im.setMatrixAt(i, mm); im.setColorAt(i, c); }); sc.add(im); }
+              else sc.add(new THREE.Mesh(pt.geo, m));
+            }
+            for (let row = 0; row < 2; row++) for (let k = 0; k < 8; k++) {
+              const az = k / 8 * Math.PI * 2, el = row ? 0.61 : 0.05, d = new V3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el));
+              cam.position.set(0, IPY, 0).addScaledVector(d, 60); cam.up.set(0, 1, 0); cam.lookAt(0, IPY, 0); cam.updateMatrixWorld();
+              rt.viewport.set(k * F, (v * 2 + row) * Fh, F, Fh); rt.scissor.copy(rt.viewport); renderer.setRenderTarget(rt);
+              renderer.clear(true, true); renderer.render(sc, cam);
+            }
+          }
+          rt.scissorTest = false; rt.viewport.set(0, 0, rt.width, rt.height);
+        }
+        renderer.setRenderTarget(prevRT); renderer.setClearColor(prevCol, prevA); renderer.autoClear = prevAuto;
+        for (const m of made) m.dispose();
+        for (const vv of variants) for (const pt of vv) if (!pt.keep) pt.geo.dispose();
+      };
+      return { mesh: (v, list) => fromList(q, mat(v), list), bake, dispose: () => { A.dispose(); Nr.dispose(); }, rt: [A, Nr] };
+    };
+    // the broadleaf models: grown like the island's trees (own meshes, own streams: nothing else changes), moved to the origin
+    const LGI = { birch: leafGeo(0.1, 0.045, 'oak'), oak: leafGeo(0.14, 0.055, 'oak'), poplar: leafGeo(0.1, 0.045, 'oak') };
+    const grow = (kind, x, z, h) => {
+      const sink = { bark: { rough: new TexAcc(), birch: new TexAcc() }, trunk: new Acc(), leaves: [] }, nT = trunks.length, wOn = WCTX.on;
+      SINK = sink; HOVR = h || 0; WCTX.on = false;
+      try { tree(x, z, kind); } finally { SINK = null; HOVR = 0; WCTX.on = wOn; }
+      trunks.length = nT;
+      const g0 = H(x, z), T = new THREE.Matrix4().makeTranslation(-x, -g0, -z), parts = [];
+      let cx = 0, cy = 0, cz = 0; for (const [m] of sink.leaves) { cx += m.elements[12]; cy += m.elements[13]; cz += m.elements[14]; }
+      const nl = Math.max(1, sink.leaves.length), c = new V3(cx / nl - x, cy / nl - g0, cz / nl - z);
+      for (const bt of ['rough', 'birch']) if (sink.bark[bt].p.length) parts.push({ geo: sink.bark[bt].build().applyMatrix4(T), map: barkTex[bt], keep: false });
+      if (sink.trunk.p.length) parts.push({ geo: sink.trunk.build().applyMatrix4(T) });
+      if (sink.leaves.length) parts.push({ geo: LGI[kind], leaves: sink.leaves.map(([m, col]) => [m.clone().premultiply(T), col]), out: 0.65, c, keep: true });
+      return parts;
+    };
+    const bx = -700, bz = (dd) => mz(bx) - cliffSide * (hwAt(bx) + dd); // a flat spot far away (the models are only photographed)
+    const setB = impSet('impB', [grow('birch', bx, bz(220)), grow('oak', bx + 30, bz(220)), grow('poplar', bx + 60, bz(220), 16)], 12, 19, 9, Q.atlas >= 512 ? 128 : Q.atlas >= 320 ? 96 : 64);
+    const wB = [0.42, 0.43, 0.15]; // birch, oak, poplar
+    const byV = [[], [], []]; for (const r of decImp) { const e = r[0].elements, u = Math.abs(Math.sin(e[12] * 0.731 + e[14] * 1.913)) % 1; byV[u < wB[0] ? 0 : u < wB[0] + wB[1] ? 1 : 2].push(r); }
+    meshes.decImp = byV.map((L, v) => setB.mesh(v, L));
+    const bushParts = (bushImpGeo || []).map((g) => [{ geo: g, map: FM.depth.map, alpha: true, out: 0.6, c: new V3(0, 0.6, 0), keep: true }]);
+    const setS = bushParts.length ? impSet('impS', bushParts, 3.4, 2.6, 1.0, Q.atlas >= 512 ? 64 : 48) : null;
+    if (setS) meshes.bushImp = bushParts.map((_, v) => setS.mesh(v, bushImp.filter((__, i) => i % bushParts.length === v)));
+    const bake0 = world_bake, disp0 = world_dispose;
+    world_bake = (r) => { bake0(r); setB.bake(r); if (setS) setS.bake(r); };
+    world_dispose = () => { disp0(); setB.dispose(); if (setS) setS.dispose(); };
   }
 
   // ---------- water lilies in the calm water below the sand bar ----------

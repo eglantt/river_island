@@ -5,7 +5,13 @@ export const U = {
   // wind v2 (wind demo): parameter block and per-species flexibility / lean (see wind-demo.js for the meaning)
   uWP: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Vector4()) }, uSpF: { value: [1, 0.85, 0.5, 0.2, 0.55, 0.8, 1, 0.6] }, uSpL: { value: [1, 1, 1, 1, 1, 1, 1, 1] },
   uFireGust: { value: 0 }, // gust at the campfire (CPU copy of the gust field)
-  uTime: { value: 0 }, uWind: { value: 0.3 }, uWindDir: { value: new THREE.Vector2(0.85, 0.53) },
+  uTime: { value: 0 }, uWind: { value: 0.3 },
+  // (0.0.67) the wind's running phases, added up a frame at a time (main.js): moving the wind slider changes only how fast
+  // they run from now on. (time x speed made every swing and the water re-run the whole game at the new speed: the
+  // trees shook wildly and the water ran backwards for the few seconds the wind took to settle.)
+  // uPhA: x boughs, y trunks (1/period), z grass and reeds, w bushes; uPhB: x leaf flutter, y water, z, w the tent;
+  // uPhG: xy the gust field's drift, zw the simple (low quality) gust drift; uPhC: xy the water's wind ripple drift
+  uPhA: { value: new THREE.Vector4() }, uPhB: { value: new THREE.Vector4() }, uPhG: { value: new THREE.Vector4() }, uPhC: { value: new THREE.Vector4() }, uWindDir: { value: new THREE.Vector2(0.85, 0.53) },
   tNoise: { value: null }, tHzn: { value: null }, tWaterN: { value: null }, tDepth: { value: null },
   uCloudOff: { value: new THREE.Vector2() }, uCover: { value: 0.1 }, uDark: { value: 0 },
   uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uMoonDir: { value: new THREE.Vector3(0, -1, 0) },
@@ -59,7 +65,7 @@ attribute vec4 iWA; attribute vec4 iWB; attribute vec2 iWC; attribute vec3 iWD;
 float w2hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 // the gust field: two octaves of noise drifting downwind, so a gust is a patch that runs over the trees and the grass
 float w2gust(vec2 p) {
-  vec2 q = (p - uWindDir * uTime * uWP[2].w * (0.3 + uWind)) / max(uWP[2].z, 2.0);
+  vec2 q = (p - uPhG.xy) / max(uWP[2].z, 2.0);
   float g = texture2D(tNoise, q).b * 0.65 + texture2D(tNoise, q * 2.3 + 0.37).b * 0.35;
   float c = 0.5 - 0.5 * clamp(uWP[4].w, 0.05, 1.0) * 0.6;
   return smoothstep(c - 0.05, 1.0 - c + 0.05, g);
@@ -77,7 +83,7 @@ const PROJ = /* glsl */`
 { // leaf flutter: the blade twists about its midrib (local y), fast and small
   vec2 lp = instanceMatrix[3].xz;
   float WLf = uWind * uWind, gl = w2gust(lp), fph = w2hash(lp * 7.3) * 6.283;
-  float fs = sin(uTime * uWP[2].x * 6.283 * (0.8 + 0.4 * w2hash(lp * 3.1)) + fph);
+  float fs = sin(uPhB.x * 6.283 * (0.8 + 0.4 * w2hash(lp * 3.1)) + fph);
   float fa = uWP[1].w * (0.12 * uWind + WLf) * (0.4 + gl) * fs;
   float c = cos(fa), sn = sin(fa);
   transformed.xz = vec2(c * transformed.x - sn * transformed.z, sn * transformed.x + c * transformed.z);
@@ -122,8 +128,8 @@ vec4 wpp = modelMatrix * mvPosition;
     float g = w2gust(root.xz), ph = w2hash(root.xz) * 6.283;
     vGust = g;
     // whole tree: steady lean + slow sway (its own period) + the gust; the trunk bends as a beam, its length kept
-    float per = max(uWP[0].z, 0.5) * mix(0.8, 1.25, w2hash(root.xz + 3.1)) * (0.75 + 0.025 * H);
-    float osc = sin(uTime * 6.283 / per + ph) + 0.35 * sin(uTime * 6.283 / per * 2.3 + ph * 1.7);
+    float per = mix(0.8, 1.25, w2hash(root.xz + 3.1)) * (0.75 + 0.025 * H); // x the period slider (in uPhA.y)
+    float osc = sin(uPhA.y * 6.283 / per + ph) + 0.35 * sin(uPhA.y * 6.283 / per * 2.3 + ph * 1.7);
     float A = flex * leanK * (uWP[0].x * WL * (1.0 + uWP[0].w * (g - 0.35)) + uWP[0].y * (0.06 * wind + WL) * osc * 0.5);
     // the branch (attached at att) and, on it, a strand that starts at WD (a hanging shoot); for the trunk all three coincide
     vec3 att = WB.xyz, sv = WD - att, dv = wpp.xyz - WD, b = sv + dv;
@@ -132,7 +138,7 @@ vec4 wpp = modelMatrix * mvPosition;
     // hanging shoots (willow, birch) are lifted and carried downwind like ribbons
     float bl = length(b), bw = clamp(bl / max(WB.w, 0.2), 0.0, 1.0);
     float bph = w2hash(att.xz + att.y) * 6.283;
-    float bosc = sin(uTime * 6.283 * (0.45 + 0.5 * w2hash(att.xz + 1.7)) * (0.6 + 0.8 * wind) + bph);
+    float bosc = sin(uPhA.x * 6.283 * (0.45 + 0.5 * w2hash(att.xz + 1.7)) + bph);
     float upd = clamp(b.y / max(bl, 1e-3) * 2.5, -1.0, 1.0);
     float phi = bw * flex * (uWP[1].x * WL * (0.5 + 0.9 * g) * upd + uWP[1].y * (0.08 * wind + WL) * bosc * 0.35);
     float dl = length(dv), hangW = WC.x * smoothstep(0.0, -0.3, dv.y);
@@ -156,24 +162,24 @@ vec4 wpp = modelMatrix * mvPosition;
     #else
     float lean = uWP[3].x, gr = uWP[3].y;
     #endif
-    A = lean * (0.1 * wind + WL) * (0.4 + gr * g) + uWP[4].y * (0.04 + 0.12 * WL) * sin(uTime * (2.0 + 3.5 * wind) + ph);
+    A = lean * (0.1 * wind + WL) * (0.4 + gr * g) + uWP[4].y * (0.04 + 0.12 * WL) * sin(uPhA.z + ph);
   #elif defined(WKF)
-    float per = max(uWP[0].z, 0.5) * mix(0.8, 1.25, w2hash(root.xz + 3.1));
-    A = uWP[5].x * uSpF[4] * (uWP[0].x * WL * (1.0 + uWP[0].w * (g - 0.35)) + uWP[0].y * (0.06 * wind + WL) * sin(uTime * 6.283 / per + ph) * 0.5);
+    float per = mix(0.8, 1.25, w2hash(root.xz + 3.1));
+    A = uWP[5].x * uSpF[4] * (uWP[0].x * WL * (1.0 + uWP[0].w * (g - 0.35)) + uWP[0].y * (0.06 * wind + WL) * sin(uPhA.y * 6.283 / per + ph) * 0.5);
   #else
-    A = uWP[4].x * (0.1 * wind + WL) * (0.4 + 0.8 * g) + 0.05 * WL * sin(uTime * (1.5 + 2.0 * wind) + ph);
+    A = uWP[4].x * (0.1 * wind + WL) * (0.4 + 0.8 * g) + 0.05 * WL * sin(uPhA.w + ph);
   #endif
   wpp.xyz = root + w2bend(wpp.xyz - root, Hs, A, dir);
 #endif
 }
 #else
-float gst = texture2D(tNoise, wpp.xz*0.013 - uWindDir*uTime*0.075).b;
+float gst = texture2D(tNoise, wpp.xz*0.013 - uPhG.zw).b;
 vGust = gst;
 float sw = sway * uAmp;
 #ifdef TENT
 { // canvas: flaps and billows in the gusts; pinned seams (sway 0) never move, so nothing opens up
   float WL = uWind*uWind, g2 = smoothstep(0.3, 0.85, gst);
-  float fl = sin(uTime*(5.0 + 6.0*uWind) + wpp.x*2.1 + wpp.z*1.7) * 0.6 + sin(uTime*(8.0 + 5.0*uWind) + wpp.z*3.1) * 0.4;
+  float fl = sin(uPhB.z + wpp.x*2.1 + wpp.z*1.7) * 0.6 + sin(uPhB.w + wpp.z*3.1) * 0.4;
   vec2 d = uWindDir*(WL*(0.25 + 0.6*g2)) + vec2(fl, -fl) * (0.01 + 0.1*WL*(0.4 + g2));
   wpp.xz += d * sw; wpp.y += fl * sw * (0.005 + 0.05*WL);
 }
@@ -199,12 +205,12 @@ export function patch(mat, key, amp = 0, defs = {}) {
     else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
   }
   mat.onBeforeCompile = (sh) => {
-    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK']) sh.uniforms[k] = U[k];
+    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
-    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
+    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
     sh.fragmentShader = `uniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
@@ -467,7 +473,7 @@ export function waterMaterial() {
       }`,
     fragmentShader: /* glsl */`
       #include <fog_pars_fragment>
-      uniform sampler2D tNoise, tWaterN, tDepth, tHzn; uniform vec2 uCloudOff, uWindDir; uniform float uCover, uDark, uSunVis, uTime, uRain, uWind, uMoonVis, uFlash, uNight, uSunOcc, uMoonOcc;
+      uniform sampler2D tNoise, tWaterN, tDepth, tHzn; uniform vec2 uCloudOff, uWindDir; uniform float uCover, uDark, uSunVis, uTime, uRain, uWind, uMoonVis, uFlash, uNight, uSunOcc, uMoonOcc; uniform vec4 uPhB, uPhC;
       uniform vec3 uSunDir, uMoonDir, uZen, uHor, uGlow, uSunCol, uCloudLit, uCloudDark, uAmb, uCam, uSkyFog, uMtnK; uniform float uFogSky; uniform vec4 uLee; uniform vec3 uLeeS;
       uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
       varying vec3 vWp;
@@ -482,10 +488,9 @@ export function waterMaterial() {
       void main(){
         vec3 V = uCam - vWp; float dist = length(V); V /= dist;
         vec2 flow = normalize(vec2(1.0, (mzf(vWp.x + 2.0) - mzf(vWp.x - 2.0)) * 0.25));
-        float sp = 0.035 + uWind*0.03;
         vec2 q = mat2(flow.x, -flow.y, flow.y, flow.x) * vWp.xz; // river frame: x along the current
-        vec3 n1 = texture2D(tWaterN, q*0.045 - vec2(uTime*sp, 0.0)).xyz*2.0 - 1.0; // pattern moves downstream (+x)
-        vec3 n2 = texture2D(tWaterN, vWp.xz*0.11 + vec2(0.3,-0.6)*uTime*sp*1.3 + uWindDir*uTime*0.01).xyz*2.0 - 1.0;
+        vec3 n1 = texture2D(tWaterN, q*0.045 - vec2(uPhB.y, 0.0)).xyz*2.0 - 1.0; // pattern moves downstream (+x)
+        vec3 n2 = texture2D(tWaterN, vWp.xz*0.11 + vec2(0.3,-0.6)*uPhB.y*1.3 + uPhC.xy).xyz*2.0 - 1.0;
         vec3 n3 = texture2D(tWaterN, q*0.013 - vec2(uTime*0.012, 0.0)).xyz*2.0 - 1.0;
         // calm wake behind the island and its tail bar: the current's streaks fade, the water is smoother
         vec2 lp = vWp.xz - uLee.xy; float la = dot(lp, uLee.zw), lb = -lp.x * uLee.w + lp.y * uLee.z;
