@@ -112,46 +112,80 @@ export function makeFoliageAtlas(size) {
     }
   });
   // ---- spruce (Picea abies) foliage, drawn from small needles around shoots ----
-  // needles radiate around a shoot (all sides), short, leaning forward; light-green young growth near the tips
+  // (0.0.66) needles stand all round the shoot in a spiral (a bottle brush), each leaning forward to the shoot's tip
+  // at 35–60°: seen from above, those at the sides show long, those above and below the shoot show short (foreshortened)
+  // and hide the twig. Each needle is a thin pointed spike, its shade a little its own; the far side darker, drawn first.
+  const needle = (px, py, dx, dy, nl, w, c) => {
+    const ex = px + dx * nl, ey = py + dy * nl, nx = -dy * w * 0.5, ny = dx * w * 0.5;
+    g.fillStyle = c; g.beginPath(); g.moveTo(px + nx, py + ny); g.lineTo(ex, ey); g.lineTo(px - nx, py - ny); g.closePath(); g.fill();
+  };
   const needles = (x0, y0, x1, y1, len, dens, col) => {
-    const L = Math.hypot(x1 - x0, y1 - y0), n = Math.max(2, Math.round(L / s * dens * 1.3)), ux = (x1 - x0) / L, uy = (y1 - y0) / L;
+    const L = Math.hypot(x1 - x0, y1 - y0); if (L < 1e-3) return;
+    const n = Math.max(3, Math.round(L / s * dens * 1.6)), ux = (x1 - x0) / L, uy = (y1 - y0) / L, vx = -uy, vy = ux;
+    const back = [], front = [];
     for (let i = 0; i < n; i++) {
-      const u = i / n, px = x0 + (x1 - x0) * u, py = y0 + (y1 - y0) * u, c = col(u);
-      for (let q = 0; q < 2; q++) {
-        const side = q ? 1 : -1, a = (0.55 + R() * 0.55) * side, ca = Math.cos(a), sa = Math.sin(a), nl = len * (0.7 + R() * 0.5) * (1 - u * 0.35);
-        const dx = ux * ca - uy * sa, dy = uy * ca + ux * sa;
-        g.strokeStyle = c; g.lineWidth = (0.75 + R() * 0.4) * s; g.beginPath(); g.moveTo(px, py); g.lineTo(px + dx * nl, py + dy * nl); g.stroke();
+      const u = (i + R() * 0.6) / n, px = x0 + (x1 - x0) * u, py = y0 + (y1 - y0) * u;
+      for (let q = 0; q < 3; q++) {
+        const phi = i * 2.4 + q * 2.094 + R() * 0.5, beta = 0.62 + R() * 0.42, nl = len * (0.75 + R() * 0.45) * (1 - u * 0.3);
+        const side = Math.sin(beta) * Math.cos(phi), along = Math.cos(beta), d = Math.hypot(side, along);
+        const rec = [px, py, (ux * along + vx * side) / d, (uy * along + vy * side) / d, nl * d, (0.85 + R() * 0.35) * s, col(u), Math.sin(phi)];
+        (rec[7] < 0 ? back : front).push(rec);
       }
-      if (R() < 0.5) { g.fillStyle = c; g.fillRect(px - s, py - s, 2 * s, 2 * s); } // needles seen end-on along the shoot
     }
+    for (const r of back) needle(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+    for (const r of back) needle(r[0], r[1], r[2], r[3], r[4], r[5], 'rgba(0,0,0,0.18)'); // the far side a touch darker
+    for (const r of front) needle(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
   };
   const nCol = (h, sat, l, tipL) => (u) => { const k = u > 0.7 ? (u - 0.7) / 0.3 : 0; return hsl(h + R() * 18 - k * 32, sat + R() * 12 + k * 22, l + R() * 10 + k * tipL); };
-  const shoot = (x0, y0, ang, L, depth, col, nlen) => { // a shoot with alternating side shoots, all needled
-    const x1 = x0 + Math.cos(ang) * L, y1 = y0 + Math.sin(ang) * L;
-    twig(x0, y0, x1, y1, (depth ? 1.6 : 0.9) * s, 'rgba(70,50,32,1)');
-    if (depth > 0) {
-      const ns = 4 + Math.floor(L / (26 * s));
+  // a shoot: a thin orange-brown twig with irregular side shoots (alternating as a rule, now and then two on one side
+  // or one missing), each a little curved toward the tip; side shoots of their own only on the longer ones
+  const shoot = (x0, y0, ang, L, depth, col, nlen, bend0) => {
+    const bR = (R() - 0.5) * 0.25, bend = bend0 ?? bR, pts = [[x0, y0]];
+    for (let k = 1; k <= 3; k++) { const a = ang + bend * k / 3, [px, py] = pts[k - 1]; pts.push([px + Math.cos(a) * L / 3, py + Math.sin(a) * L / 3]); }
+    g.strokeStyle = 'rgba(112,74,42,1)'; g.lineCap = 'round';
+    for (let k = 0; k < 3; k++) { g.lineWidth = (depth ? 1.1 : 0.6) * s * (1 - k * 0.2); g.beginPath(); g.moveTo(pts[k][0], pts[k][1]); g.lineTo(pts[k + 1][0], pts[k + 1][1]); g.stroke(); }
+    const at = (u) => { const f = Math.min(2.999, u * 3), k = Math.floor(f), t = f - k; return [pts[k][0] + (pts[k + 1][0] - pts[k][0]) * t, pts[k][1] + (pts[k + 1][1] - pts[k][1]) * t, ang + bend * u]; };
+    if (depth > 0 && (depth > 1 || L > 50 * s)) {
+      const ns = 5 + Math.floor(L / (20 * s)); let sd = R() < 0.5 ? 1 : -1;
       for (let k = 1; k <= ns; k++) {
-        const u = k / (ns + 1), bx = x0 + (x1 - x0) * u, by = y0 + (y1 - y0) * u, sd = k % 2 ? 1 : -1;
-        shoot(bx, by, ang + sd * (0.65 + R() * 0.35), L * (0.42 - u * 0.25) * (0.8 + R() * 0.4), depth - 1, col, nlen * 0.92);
+        if (R() < 0.07) continue;
+        const u = (k + (R() - 0.5) * 0.6) / (ns + 1); if (u <= 0.04 || u >= 0.93) continue;
+        if (R() > 0.2) sd = -sd;
+        const [bx, by, a0] = at(u);
+        shoot(bx, by, a0 + sd * (0.6 + R() * 0.4), L * (0.46 - u * 0.26) * (0.75 + R() * 0.5), depth - 1, col, nlen * 0.92);
       }
     }
-    needles(x0, y0, x1, y1, nlen * s, 0.55, col);
+    for (let k = 0; k < 3; k++) needles(pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], nlen * s, 0.8, (u) => col((k + u) / 3));
   };
-  // 8: side shoot — flat feathered spray, base on the left, tip on the right
-  inTile(8, () => shoot(4 * s, 130 * s, -0.04, 245 * s, 2, nCol(122, 24, 17, 14), 9));
+  // 8: a bough's shoot — base on the left, tip on the right (the cards keep this way round: base toward the trunk)
+  inTile(8, () => shoot(4 * s, 130 * s, -0.04, 245 * s, 2, nCol(122, 24, 17, 14), 12));
   // 9: hanging fringe — a twig along the top with thin needled shoots hanging down
   inTile(9, () => {
-    const y0 = 22 * s; twig(2 * s, y0, 250 * s, y0 + 6 * s, 2.2 * s, 'rgba(70,50,32,1)'); needles(2 * s, y0, 250 * s, y0 + 6 * s, 10 * s, 0.5, nCol(124, 22, 14, 10));
-    for (let k = 0; k < 9; k++) {
-      const x = (14 + k * 27 + R() * 10) * s, L = (200 - k * 9 + R() * 30) * s;
-      shoot(x, y0 + 3 * s, Math.PI / 2 + (R() - 0.3) * 0.25, Math.min(L, 228 * s), 1, nCol(126, 22, 13, 14), 9);
+    const y0 = 22 * s; twig(2 * s, y0, 250 * s, y0 + 6 * s, 1.4 * s, 'rgba(112,74,42,1)'); needles(2 * s, y0, 250 * s, y0 + 6 * s, 10 * s, 0.5, nCol(124, 22, 14, 10));
+    // (0.0.66) the curtain under a spruce bough: hanging twigs ("paws") lean outward toward the bough's tip (on the
+    // right) — the long ones near the trunk FR.a0° off the vertical, the short ones near the tip FR.a1°, neighbours
+    // alternating a few degrees. Each paw is a whole spruce twig: a central shoot with 4–7 side shoots, left and right in
+    // turn, at 35–50° forward (down), the lowest ~45% of the central shoot, shorter toward its tip. The side shoots run
+    // mostly downward, along the neighbouring paws rather than across them: the paws overlap into a mass, not a net.
+    const FR = { a0: 15, a1: 30, n: 12 }, D = Math.PI / 180, fCol = nCol(126, 22, 13, 14);
+    for (let k = 0; k < FR.n; k++) {
+      const f = k / (FR.n - 1), x = (16 + f * 210 + (R() - 0.5) * 10) * s;
+      const th = (FR.a0 + (FR.a1 - FR.a0) * f + (k % 2 ? 3 : -3) + (R() - 0.5) * 3) * D, a = Math.PI / 2 - th;
+      const want = (222 - f * 110) * (0.82 + R() * 0.18) * s;
+      const L = Math.min(want, (250 * s - y0) / Math.cos(th), (250 * s - x) / Math.max(0.05, Math.sin(th + 0.06)));
+      const ns = Math.max(4, Math.min(7, Math.round(L / (32 * s)))); let sd = R() < 0.5 ? 1 : -1;
+      for (let j = 0; j < ns; j++) {
+        const u = 0.1 + (j + (R() - 0.5) * 0.4) / ns * 0.8; sd = -sd; if (R() < 0.08) continue;
+        const bx = x + Math.cos(a) * L * u, by = y0 + 3 * s + Math.sin(a) * L * u;
+        shoot(bx, by, a + sd * (35 + R() * 15) * D, L * (0.48 - 0.36 * u) * (0.85 + R() * 0.25), 0, fCol, 13, sd * -0.06);
+      }
+      shoot(x, y0 + 3 * s, a, L, 0, fCol, 12, 0.04 + R() * 0.06);
     }
   });
   // 10: young tip — short light-green shoot
-  inTile(10, () => shoot(10 * s, 128 * s, -0.08, 230 * s, 2, (u) => hsl(98 + R() * 14, 32 + R() * 10, 25 + R() * 8 + u * 6), 9));
+  inTile(10, () => shoot(10 * s, 128 * s, -0.08, 230 * s, 2, (u) => hsl(98 + R() * 14, 32 + R() * 10, 25 + R() * 8 + u * 6), 12));
   // 11: dark inner needles — shaded old growth, irregular clumps
-  inTile(11, () => { for (let k = 0; k < 16; k++) { const x = (20 + R() * 216) * s, y = (20 + R() * 216) * s; shoot(x, y, R() * 6.28, (50 + R() * 70) * s, 1, () => hsl(125 + R() * 20, 18 + R() * 10, 8 + R() * 8), 10); } });
+  inTile(11, () => { for (let k = 0; k < 16; k++) { const x = (20 + R() * 216) * s, y = (20 + R() * 216) * s; shoot(x, y, R() * 6.28, (50 + R() * 70) * s, 1, () => hsl(125 + R() * 20, 18 + R() * 10, 8 + R() * 8), 12); } });
 
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4; tex.generateMipmaps = true;

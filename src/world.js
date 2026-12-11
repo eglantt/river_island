@@ -1519,7 +1519,7 @@ export function buildWorld(seed, Q) {
         const sag = t < 0.55 ? (0.55 - t) * 0.35 : 0, up = t < 0.5 ? (0.5 - t) * 0.5 : 0; // lower boughs sag and turn their tips up
         const cur = (u) => base.clone().addScaledVector(hd, L * u * Math.cos(e)).add(new V3(0, L * u * Math.sin(e) - L * sag * Math.sin(Math.PI * u) + L * up * u * u * u, 0));
         const side = new V3(-hd.z, 0, hd.x), cC = axis(base.y - 1.2), shade = (1.05 + t * 0.3) * (0.88 + R() * 0.2);
-        if (L > 0.55) tr.add(limbGeo(base, cur(0.8), 0.012 + 0.01 * L, 0.004, 3, 1), () => stickC, () => 0);
+        if (L > 0.55) tr.add(limbGeo(base, cur(0.4), 0.009 + 0.006 * L, 0.004, 3, 1), () => stickC, () => 0); // (0.0.66) only the inner part, hidden under the needles
         const n = Math.max(2, Math.min(6, Math.round(1.5 + L * 1.3) - (lite ? 1 : 0)));
         for (let j = 0; j < n; j++) {
           const u0 = j / n, u1 = (j + 1.25) / n, a = cur(Math.min(1, u0)), b = cur(Math.min(1, u1)), d = b.clone().sub(a), seg = d.length(); d.normalize();
@@ -1527,11 +1527,15 @@ export function buildWorld(seed, Q) {
           const kind = j % 3, roll = kind === 0 ? (R() - 0.5) * 0.3 : (kind === 1 ? 1 : -1) * (0.5 + R() * 0.3);
           const upv = new V3().crossVectors(d, side).multiplyScalar(-1).normalize();
           const ay = side.clone().multiplyScalar(Math.cos(roll)).addScaledVector(upv, Math.sin(roll)).multiplyScalar(w);
-          acc.card(c, d.clone().multiplyScalar(seg * 0.6), ay, TILE.sShoot, cC, tint(shade), base.y * 0.012, (base.y + 0.4) * 0.016, R() < 0.5);
+          // (0.0.66) the picture runs from the base to the tip, so the card is never mirrored along the bough (that turned the
+          // needles and side shoots of half the boughs toward the trunk); mirrored across it instead
+          if (R() < 0.5) ay.negate();
+          acc.card(c, d.clone().multiplyScalar(seg * 0.6), ay, TILE.sShoot, cC, tint(shade), base.y * 0.012, (base.y + 0.4) * 0.016);
           // hanging fringe under the bough in the lower and middle crown
           if (t < 0.75 && (j === 1 || (j === 3 && !lite)) && L > 0.7) {
             const hl = seg * (0.5 + 0.35 * (1 - t));
-            acc.card(c.clone().add(new V3(0, -hl * 0.78, 0)), d.clone().multiplyScalar(seg * 0.62), new V3(0, hl, 0).addScaledVector(side, (R() - 0.5) * 0.3 * hl), TILE.sFringe, cC, tint(shade * 0.9), base.y * 0.012, base.y * 0.014, R() < 0.5);
+            const fd = d.clone().multiplyScalar(seg * 0.62), fy = new V3(0, hl, 0).addScaledVector(side, (R() - 0.5) * 0.3 * hl); R(); // (0.0.66) not mirrored along the bough (R() kept: the layout stays)
+            acc.card(c.clone().add(new V3(0, -hl * 0.78, 0)), fd, fy, TILE.sFringe, cC, tint(shade * 0.9), base.y * 0.012, base.y * 0.014);
           }
         }
         // light young growth at the tip
