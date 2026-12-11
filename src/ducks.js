@@ -494,32 +494,59 @@ export function createDucks(world, Q, scene) {
   };
   // the flock goes ashore at s0: by day most of it (one or two may stay on the water), at night all of it;
   // places side by side along the shore, a little apart (closer at night)
+  // (11.12) a walk on land must not go through a trunk, a log, a stone, a stump or a bush: a straight leg is clear
+  // when every point of it keeps 0.3 m from them (circles of the world lists)
+  const legClear = (a, b) => {
+    const d = Math.hypot(b.x - a.x, b.z - a.z), nS = Math.max(1, Math.ceil(d / 0.15));
+    for (let j = 0; j <= nS; j++) {
+      const x = lerpN(a.x, b.x, j / nS), z = lerpN(a.z, b.z, j / nS);
+      if (near(world.trunks, x, z, 0.3) || near(world.rockList, x, z, 0.3) || near(world.bushList, x, z, 0.3)) return false;
+    }
+    return true;
+  };
+  // the way from the water to a place: straight, or round an obstacle through one point to the side; null: no way
+  const landWay = (en, sp) => {
+    if (legClear(en, sp)) return [en, sp];
+    const dx = sp.x - en.x, dz = sp.z - en.z, d = Math.hypot(dx, dz) || 1, sx = -dz / d, sz = dx / d;
+    for (const off of [1, -1, 1.6, -1.6, 2.3, -2.3, 3, -3]) for (const t of [0.5, 0.35, 0.65]) {
+      const via = new V(en.x + dx * t + sx * off, 0, en.z + dz * t + sz * off);
+      if (H(via.x, via.z) > 0.6) continue;
+      if (legClear(en, via) && legClear(via, sp)) return [en, via, sp];
+    }
+    return null;
+  };
   function startVisit(s0, nightV, avoid) {
     const side = new V(-s0.dir.z, 0, s0.dir.x), inl = s0.dir;
-    const m = nightV ? n : Math.max(1, n - Math.floor(R() * Math.min(3, n)));
+    // (11.12) the whole flock goes ashore (by day now and then one stays on the water, well out from the edge)
+    const m = nightV ? n : (R() < 0.2 ? Math.max(1, n - 1) : n);
     const pick = ducks.map((k, i) => i).filter((i) => !ducks[i].fly && !ducks[i].sh).sort(() => R() - 0.5).slice(0, m);
     const sp = nightV ? 0.62 : 0.8;
-    const SL = [[0, 0], [1, 0], [-1, 0], [0.5, 0.9], [-0.5, 0.9], [1.5, 0.9], [-1.5, 0.9], [2, 0], [-2, 0], [0, 1.8], [1, 1.8], [-1, 1.8]];
-    let used = 0, sent = 0;
+    const SL = [[0, 0], [1, 0], [-1, 0], [0.5, 0.9], [-0.5, 0.9], [1.5, 0.9], [-1.5, 0.9], [2, 0], [-2, 0], [0, 1.8], [1, 1.8], [-1, 1.8], [2.5, 0.9], [-2.5, 0.9], [3, 0], [-3, 0], [2, 1.8], [-2, 1.8], [0.5, 2.7], [-0.5, 2.7], [3.5, 0.9], [-3.5, 0.9], [4, 0], [-4, 0]];
+    let used = 0, sent = 0, wait = 0;
     const yawIn = Math.atan2(-inl.z, inl.x);
     for (const i of pick) {
-      let slot = null, lat = 0;
+      let slot = null, lat = 0, way = null, en = null;
       for (; used < SL.length && !slot; used++) {
         const [a, b2] = SL[used], p = s0.spot.clone().addScaledVector(side, a * sp).addScaledVector(inl, b2 * sp);
         if (!okGround(p, avoid) || (nightV && grassK(p.x, p.z) > 0.6)) continue;
-        p.y = H(p.x, p.z); slot = p; lat = a * sp;
+        // its own way in: an entry beside the others' (not in file), and a walk clear of the logs and stones
+        const e2 = s0.entry.clone().addScaledVector(side, a * sp * 0.9);
+        if (H(e2.x, e2.z) > SWIM) e2.copy(s0.entry);
+        const w2 = landWay(e2, p); if (!w2) continue;
+        p.y = H(p.x, p.z); slot = p; lat = a * sp; way = w2; en = e2;
       }
       if (!slot) break;
-      const en = s0.entry.clone().addScaledVector(side, lat * 0.9);
-      if (H(en.x, en.z) > SWIM) en.copy(s0.entry);
+      wait += sent ? 1 + R() * 3 : 0;   // one after another, 1-4 s apart
       ducks[i].sh = {
-        ph: 'go', t: 0, spot: slot, entry: en, night: nightV, act: nightV ? pickFrom(SLEEP_ACTS) : pickAct(), actT: 0,
+        ph: 'go', t: 0, spot: slot, entry: en, way, wait, night: nightV, act: nightV ? pickFrom(SLEEP_ACTS) : pickAct(), actT: 0,
         actDur: nightV ? 120 + R() * 280 : 8 + R() * 10, prev: null, bl: 1,
         // at night each bird settles facing its own way; by day they face the water now and then
         yaw0: nightV ? yawIn + (R() - 0.5) * 3 : yawIn + Math.PI + (R() - 0.5) * 1.6,
       };
       sent++;
     }
+    // the ones that stay on the water wait well out from the edge, not in the shallows
+    if (sent > 0) { let out = s0.entry.clone().addScaledVector(inl, -3.5); for (let k2 = 0; k2 < 8 && H(out.x, out.z) > -0.45; k2++) out.addScaledVector(inl, -1); for (const k of ducks) if (!k.sh && !k.fly) k.stayOut = out.clone().addScaledVector(side, (R() - 0.5) * 2); }
     return sent > 0;
   }
   const walkSpeed = (kind) => { const r = walkPose(kind, GP, 0); return r.v; };
@@ -534,14 +561,18 @@ export function createDucks(world, Q, scene) {
     if (alarm && S.ph !== 'back' && S.ph !== 'turn') { if (dlog.length < 50) dlog.push('alarm ' + leader.st + ' ' + leader.alert.toFixed(2)); S.prev = cap(b); S.ph = 'turn'; S.t = 0; S.fast = 1; }
     if (S.ph === 'out' || S.ph === 'back' || S.ph === 'move') {
       // walking: out of the water (floating -> wading -> walking), back into it, or a few steps on land
-      const A = S.ph === 'out' ? S.entry : S.ph === 'back' ? S.spot : S.from, B2 = S.ph === 'out' ? S.spot : S.ph === 'back' ? S.entry : S.to;
+      // out / back follow the way (straight, or round an obstacle through one point), leg by leg
+      const W = S.way || [S.entry, S.spot], path = S.ph === 'out' ? W : S.ph === 'back' ? W.slice().reverse() : [S.from, S.to];
+      S.leg = S.leg || 0; if (S.leg > path.length - 2) S.leg = path.length - 2;
+      const A = path[S.leg], B2 = path[S.leg + 1];
       // alarmed: a quick run back to the water (~1.1 m/s, quick short steps), not the usual walk
       const D = Math.max(0.05, Math.hypot(B2.x - A.x, B2.z - A.z)), vw = S.fast ? 1.1 : walkSpeed(kind);
       S.s = (S.s || 0) + vw * dt; const u = Math.min(1, S.s / D);
       const x = lerpN(A.x, B2.x, u), z = lerpN(A.z, B2.z, u), yawT = Math.atan2(-(B2.z - A.z), B2.x - A.x);
       // the heading turns into the way first (no sideways sliding)
       let dy = yawT - (S.yaw === undefined ? yawT : S.yaw); dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-      S.yaw = (S.yaw === undefined ? yawT : S.yaw) + Math.max(-3 * dt, Math.min(3 * dt, dy));
+      const tR = S.fast ? 3 : 1.2;   // (11.12) turning while walking: ≤ 1.2 rad/s (a run: quicker)
+      S.yaw = (S.yaw === undefined ? yawT : S.yaw) + Math.max(-tR * dt, Math.min(tR * dt, dy));
       const wp = walkPose(kind, GP, S.s / walkSpeed(kind) * (S.fast ? 0.75 : 1)).p; wp.onGround = 1;
       if (S.fast) { wp.pitch += 10; wp.tail += 6; wp.neck = wp.neck.map((v2, j) => v2 + (j === 0 ? 8 : 0)); }
       const hh = H(x, z), wet2 = sm(-0.015, SWIM + 0.02, hh);   // 1: afloat
@@ -552,7 +583,9 @@ export function createDucks(world, Q, scene) {
       k.p.set(x, 0, z); k.yaw = S.yaw;
       // little rings round the legs while wading
       if (hh < 0 && wet2 < 0.9) { S.rip = (S.rip || 0) - dt; if (S.rip < 0) { S.rip = 0.7 + R() * 0.5; env.ripple(x, z, 0.15); } }
+      if (u >= 1 && S.leg < path.length - 2) { S.leg++; S.s = 0; return; }
       if (u >= 1) {
+        S.leg = 0;
         if (S.ph === 'out') { S.ph = 'stay'; S.t = 0; S.s = 0; S.actT = 0; S.prev = cap(b); S.bl = 0; }
         else if (S.ph === 'move') { S.spot.copy(S.to); S.ph = 'stay'; S.s = 0; S.actT = 0; S.act = S.night ? 'sleepSit' : 'idle'; S.prev = cap(b); S.bl = 0; S.yaw0 = S.yaw; }
         else { k.sh = null; k.v.set(0, 0, 0); k.act = 'swim'; k.actT = 3 + R() * 6; }
@@ -563,8 +596,8 @@ export function createDucks(world, Q, scene) {
       // turn round on the spot towards the water before walking back
       const yaw0 = S.yawT0 === undefined ? (S.yawT0 = S.yaw === undefined ? S.yaw0 : S.yaw) : S.yawT0;
       let d2 = Math.atan2(-(S.entry.z - S.spot.z), S.entry.x - S.spot.x) - yaw0; d2 = Math.atan2(Math.sin(d2), Math.cos(d2));
-      const dur = (S.fast ? 0.4 : 0.9) * (0.4 + Math.abs(d2) / Math.PI), u = sm(0, dur, S.t), yaw = yaw0 + d2 * u;
-      const a = Math.sin(S.t * 2 * 6.28) * 2;
+      const dur = S.fast ? 0.4 * (0.4 + Math.abs(d2) / Math.PI) : 0.5 + Math.abs(d2) * 1.5 / 1.2, u = sm(0, dur, S.t), yaw = yaw0 + d2 * u;   // (11.12) calm: ≤ ~1.2 rad/s, 180° in ~3 s
+      const a = Math.sin(S.t * 1.6 * 6.28) * 3;   // little steps while turning
       const p = basePose(kind, 'stand'); p.onGround = 1; p.feet = [[p.feet[0][0] + a, Math.max(0, a)], [p.feet[1][0] - a, Math.max(0, -a)]];
       const pose = S.prev ? blend(S.prev, normalize(b.sp, p), sm(0, Math.min(0.6, dur), S.t)) : p;
       show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw); S.yaw = yaw;
@@ -582,17 +615,21 @@ export function createDucks(world, Q, scene) {
         let to = null;
         for (let tr = 0; tr < 12 && !to; tr++) {
           const a2 = R() * 6.283, r2 = 0.4 + R() * 0.7, q2 = new V(S.spot.x + Math.cos(a2) * r2, 0, S.spot.z + Math.sin(a2) * r2);
-          if (okGround(q2, env.avoid) && ducks.every((o) => o === k || !o.sh || Math.hypot(o.sh.spot.x - q2.x, o.sh.spot.z - q2.z) > 0.55)) { q2.y = H(q2.x, q2.z); to = q2; }
+          if (okGround(q2, env.avoid) && legClear(S.spot, q2) && ducks.every((o) => o === k || !o.sh || Math.hypot(o.sh.spot.x - q2.x, o.sh.spot.z - q2.z) > 0.55)) { q2.y = H(q2.x, q2.z); to = q2; }
         }
         if (to) { S.ph = 'move'; S.from = S.spot.clone(); S.to = to; S.s = 0; S.t = 0; S.yaw = S.yaw === undefined ? S.yaw0 : S.yaw; return; }
         S.act = S.night ? 'sleepSit' : 'idle';
       }
     }
     const sway = S.night ? 0 : 0.6 * Math.sin(S.t * 0.05 + k.ph);
-    const yaw = S.yaw0 + sway; S.yaw = yaw;
+    // (11.12) no snapping round on arrival: the heading turns at ≤ ~1.2 rad/s, stepping while it turns
+    let dY = S.yaw0 + sway - (S.yaw === undefined ? S.yaw0 : S.yaw); dY = Math.atan2(Math.sin(dY), Math.cos(dY));
+    const stepT = Math.max(-1.2 * dt, Math.min(1.2 * dt, dY)), yaw = (S.yaw === undefined ? S.yaw0 : S.yaw) + stepT; S.yaw = yaw;
+    const turning = Math.abs(dY) > 0.15;
     const id = S.act === 'sleepSit' ? 'sit' : S.act === 'sleepLeg' ? 'oneleg' : ACTIONS[S.act] ? S.act : 'idle';
     const r = ACTIONS[id].f(kind, GP, S.actT + k.ph * 3, ORIGIN);
     let pose = r.p; pose.onGround = 1;
+    if (turning) { const tp = basePose(kind, 'stand'), a3 = Math.sin(S.t * 1.6 * 6.28) * 3; tp.onGround = 1; tp.feet = [[tp.feet[0][0] + a3, Math.max(0, a3)], [tp.feet[1][0] - a3, Math.max(0, -a3)]]; pose = tp; }
     if (S.night) tuckPose(pose, sm(0.5, 3.5, S.actT) * (k.wakeA === undefined ? 1 : k.wakeA), k.tuckSide);
     if (S.prev && S.bl < 1) { S.bl = Math.min(1, S.bl + dt / 0.8); pose = blend(S.prev, normalize(b.sp, pose), sm(0, 1, S.bl)); }
     show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw);
@@ -852,6 +889,8 @@ export function createDucks(world, Q, scene) {
       let goal = rest ? leader.home.clone().add(k.off) : leader.p.clone().addScaledVector(side, k.off.x).addScaledVector(leader.dir, k.off.z);
       if (i === 0 && n > 1 && !rest) goal.lerp(leader.p, 0.6);
       if (k.fly) goal = k.fly.spreadP.clone(); else if (k.sh) goal = k.sh.entry.clone(); else if (leader.st === 'fly' && k.landP) goal = k.landP.clone();
+      // (11.12) the flock is ashore and this one stayed on the water: it keeps well out from the edge, near its place
+      if (k.stayOut && !k.sh && !k.fly) { if (!anyAshore()) k.stayOut = null; else goal = k.stayOut.clone().add(new V(Math.sin(t * 0.07 + k.ph) * 1.2, 0, Math.cos(t * 0.05 + k.ph) * 1.2)); }
       // cut off from the goal by land: head for the furthest point of the leader's trail that is in plain sight
       k.viaT -= dt;
       if (k.viaT <= 0) {
@@ -883,6 +922,12 @@ export function createDucks(world, Q, scene) {
         if (q.head) { const hx = Math.cos(q.th), hz = Math.sin(q.th); if ((-ex * hx - ez * hz) / ed < -0.7 && ed < 0.9) { f *= 1.8; k.snakeQ = (k.snakeQ || 0) - dt; if (k.snakeQ <= 0 && env.quack) { k.snakeQ = 20; if (R() < 0.5) env.quack(k.p.x, k.p.z, 2, 0.7); } } }
         // sideways off the snake's way rather than straight ahead of it
         des.x += ex / ed * f; des.z += ez / ed * f; k.snakeNear = 1.5;
+      }
+      // (11.12) not on its way ashore: no paddling about in the very shallows — water under 0.25 m pushes it out
+      // gently toward deeper water (instead of sliding along the edge)
+      if (!k.sh) {
+        const h0 = H(k.p.x, k.p.z);
+        if (h0 > -0.3) { const gx = H(k.p.x + 0.5, k.p.z) - H(k.p.x - 0.5, k.p.z), gz = H(k.p.x, k.p.z + 0.5) - H(k.p.x, k.p.z - 0.5), gl = Math.hypot(gx, gz); if (gl > 1e-4) { const f = Math.min(1, (h0 + 0.3) / 0.25) * 0.35; des.x -= gx / gl * f; des.z -= gz / gl * f; } }
       }
       const sep = rest ? 0.38 : 0.55;
       for (let j = 0; j < n; j++) {
@@ -943,8 +988,8 @@ export function createDucks(world, Q, scene) {
       }
       if (k.sh && k.sh.ph === 'go') {
         k.sh.t += dt;
-        if (Math.hypot(k.sh.entry.x - k.p.x, k.sh.entry.z - k.p.z) < 0.4) { k.sh.ph = 'out'; k.sh.t = 0; k.sh.s = 0; }
-        else if (k.sh.t > 40 || fleeing) { if (dlog.length < 50) dlog.push('go timeout ' + leader.st); k.sh = null; }
+        if (Math.hypot(k.sh.entry.x - k.p.x, k.sh.entry.z - k.p.z) < 0.4 && k.sh.t >= (k.sh.wait || 0)) { k.sh.ph = 'out'; k.sh.t = 0; k.sh.s = 0; k.sh.leg = 0; }
+        else if (k.sh.t > 40 + (k.sh.wait || 0) || fleeing) { if (dlog.length < 50) dlog.push('go timeout ' + leader.st); k.sh = null; }
       }
       // activities: look around, preen, dabble, tail-up feeding (not when alert, fleeing or asleep)
       k.actT -= dt;
