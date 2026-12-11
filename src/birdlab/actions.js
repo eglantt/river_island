@@ -7,8 +7,8 @@ import { sm } from './rig.js';
 
 // defaults = the user's build of 11.12
 export const ANIM_DEF = {
-  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExtDuck: 1, neckExtGull: 0.7, duckT: 4, stepLen: 1.35, sway: 1,
-  waterLine: 0, jumpH: 1.2, speed: 0.6, glideShare: 0.5,
+  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExtDuck: 0.85, neckExtGull: 0.5, duckT: 4, stepLen: 1.35, sway: 1,
+  waterLine: 0, jumpH: 1.8, speed: 0.6, glideShare: 0.5,
 };
 export const ANIM_SLIDERS = [
   ['flapHz', 'Частота взмахов ×', 0.3, 2, 0.01], ['flapAmp', 'Размах взмахов ×', 0.3, 1.6, 0.01],
@@ -462,3 +462,21 @@ export const SCENARIO = [
   { id: 'idle', dur: 3 }, { id: 'walk', dur: 3.5, straight: true }, { id: 'takeoffGround' }, { id: 'fly', dur: 7.8 },
   { id: 'landWater' }, { id: 'swim', dur: 6 }, { id: 'takeoffWater' }, { id: 'fly', dur: 7.8 }, { id: 'landWater' }, { id: 'swim', dur: 3 },
 ];
+
+// ---------------------------------------------------------------- for the game
+// paddling feet on a swim pose; ph = stroke phase in cycles, amp 0..1 (0: feet hang still)
+export function paddleFeet(p, ph, amp = 1) {
+  const PW = 0.5;
+  const paddle = (q) => {
+    q = frac(q);
+    if (q < PW) { const u = q / PW, e = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      return { dx: 6 - 12 * e, dy: -1.4 * Math.sin(Math.PI * u), toe: lerp(342, 205, sm(0.15, 1, u)), web: 1 }; }
+    const u = (q - PW) / (1 - PW), e = 0.5 - 0.5 * Math.cos(Math.PI * u);
+    return { dx: -6 + 12 * e, dy: 1.0 * Math.sin(Math.PI * u), toe: lerp(205, 342, sm(0.15, 0.85, u)), web: lerp(1, 0.6, sm(0, 0.25, u)) + 0.4 * sm(0.65, 0.95, u) };
+  };
+  const a = paddle(ph), b = paddle(ph + 0.5);
+  p.feet = [[p.feet[0][0] + a.dx * amp, p.feet[0][1] + a.dy * amp], [p.feet[1][0] + b.dx * amp, p.feet[1][1] + b.dy * amp]];
+  p.toe = [lerp(205, a.toe, amp), lerp(205, b.toe, amp)]; p.web = [lerp(0.8, a.web, amp), lerp(0.8, b.web, amp)];
+  return p;
+}
+export { base as basePose, flyPose, flap, walkPose, stepFoot, duckTakeoff, waterLanding, duckWarp, LW, preenBout, integ };

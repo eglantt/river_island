@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { rng } from './noise.js';
 import { Acc } from './world.js';
 import { patch, U } from './shaders.js';
+import { createBird, cardify } from './birdlab/rig.js';
+import { normalize, blend } from './birdlab/poses.js';
+import { SPECIES } from './birdlab/spec.js';
+import { ANIM_DEF, ACTIONS, basePose, flyPose, walkPose, duckTakeoff, waterLanding, duckWarp, LW, paddleFeet, integ } from './birdlab/actions.js';
 
 // A small loose group of mallards. Boat-shaped body, separately animated head (gentle stroke bob,
 // looking around, preening, dabbling), tail-up feeding, free group movement with stragglers.
@@ -11,114 +15,34 @@ export function createDucks(world, Q, scene) {
   const V = THREE.Vector3;
   const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-  // ---------- geometry ----------
-  // lofted body: t=0 tail tip .. t=1 breast front; superelliptic cross-section (flat back)
-  function bodyGeo() {
-    const NU = 40, NV = 18, pos = [], idx = [], uv = [];
-    // side profile and width (t: 0 = raised tail tip .. 1 = breast front), Catmull-Rom through samples
-    const TT = [0, 0.08, 0.2, 0.4, 0.6, 0.78, 0.9, 0.95, 0.985, 1];
-    const TOP = [0.105, 0.12, 0.132, 0.141, 0.14, 0.132, 0.117, 0.1, 0.08, 0.062];
-    const BOT = [0.108, 0.062, 0.0, -0.045, -0.05, -0.042, -0.02, 0.0, 0.03, 0.06];
-    const WID = [0.0, 0.04, 0.086, 0.114, 0.12, 0.112, 0.09, 0.07, 0.04, 0.0];
-    const cr = (A, t) => {
-      let k = 0; while (k < TT.length - 2 && t > TT[k + 1]) k++;
-      const u = (t - TT[k]) / (TT[k + 1] - TT[k]), p0 = A[Math.max(0, k - 1)], p1 = A[k], p2 = A[k + 1], p3 = A[Math.min(A.length - 1, k + 2)];
-      return 0.5 * (2 * p1 + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
-    };
-    for (let i = 0; i <= NU; i++) {
-      const t = i / NU, x = -0.29 + 0.5 * t;
-      const tp = cr(TOP, t), bt = cr(BOT, t), yc = (tp + bt) / 2, ry = Math.max(0, (tp - bt) / 2), rz = Math.max(0, cr(WID, t));
-      for (let j = 0; j <= NV; j++) {
-        const a = j / NV * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-        const e = 2.6, px = Math.sign(ca) * Math.pow(Math.abs(ca), 2 / e), py = Math.sign(sa) * Math.pow(Math.abs(sa), 2 / e);
-        pos.push(x, yc + py * ry, px * rz);
-        uv.push(t, j / NV);
-      }
-    }
-    for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) {
-      const a = i * (NV + 1) + j, b = a + 1, c = a + NV + 1, d = c + 1;
-      idx.push(a, c, b, b, c, d);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.setIndex(idx); g.computeVertexNormals(); return g;
+  // ---------- birds: the models and animations of the bird lab (birds-demo.html) ----------
+  // the user's build of 11.12; speeds natural (GP.speed scales the takeoff run to ~4.5 m/s)
+  const GP = Object.assign({}, ANIM_DEF, { speed: 2.4 });
+  const D2R = Math.PI / 180;
+  const MAT = (p) => patch(new THREE.MeshLambertMaterial({ vertexColors: !!p.vertexColors, color: p.color != null ? p.color : 0xffffff, side: p.side || THREE.FrontSide }), 'duck', 0);
+  const CARD = () => cardify(patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'duck', 0));
+  const birds = Array.from({ length: n }, (_, i) => {
+    const b = createBird(i === 0 ? 'drake' : 'hen', { mat: MAT, card: CARD, shadow: false });
+    b.root.traverse((o) => { if (o.isMesh) { o.renderOrder = 3; o.frustumCulled = false; } });
+    b.showSkeleton(false); scene.add(b.root); b.lodK = i; return b;
+  });
+  const meshes = Object.fromEntries(birds.map((b, i) => ['b' + i, b.root]));
+  const ORIGIN = { x: 0, y: 0, z: 0, yaw: 0 };
+  // level of detail: the feathers are posed on the CPU, so a far or off-screen bird is re-posed only every few frames
+  // (its position and heading still move every frame)
+  const LOD = { frame: 0, view: null, fr: new THREE.Frustum(), m: new THREE.Matrix4(), sph: new THREE.Sphere(new V(), 0.7) };
+  function show(b, pose, x, y, z, yaw) {
+    b.root.position.set(x, y, z); b.root.rotation.y = yaw;
+    let every = 1;
+    if (LOD.view) {
+      const d = LOD.view.position.distanceTo(b.root.position);
+      LOD.sph.center.set(x, y + 0.2, z);
+      const vis = LOD.fr.intersectsSphere(LOD.sph); b.root.visible = vis;
+      every = !vis ? 10 : d < 14 ? 1 : d < 30 ? 2 : d < 60 ? 3 : 5;
+    } else b.root.visible = true;
+    if (b.posed && (LOD.frame + b.lodK) % every) return;
+    b.posed = 1; b.setPose(normalize(b.sp, pose));
   }
-  const PIVOT = new V(0.165, 0.085, 0), HY = 0.105; // neck base on the body
-
-  function duckGeo(drake) {
-    const body = new Acc(), head = new Acc();
-    const hen = !drake;
-    // --- body colours by region (t along body from the geometry x)
-    const cBreast = C('#5b2f22'), cSide = C('#b8b4aa'), cBack = C('#7a6a5a'), cTert = C('#5a4636'), cRump = C('#141416'), cTail = C('#e6e4de'), cSpec = C('#2b3fa8'), cWhite = C('#f0eee8');
-    const hBase = C('#9c7a52'), hDark = C('#5a4128'), hLight = C('#c4a378');
-    const henPat = (v) => { // scalloped mottling
-      const k = N.n2(v.x * 85, v.z * 85 + v.y * 60), k2 = N.n2(v.x * 170 + v.y * 90, v.z * 170 - v.y * 60) * 0.5 + 0.5;
-      return tmp.copy(hBase).lerp(hDark, sm(0.15, 0.6, k) * 0.75).lerp(hLight, sm(0.6, 0.95, k2) * 0.5);
-    };
-    body.add(bodyGeo(), (v, nn) => {
-      const t = (v.x + 0.29) / 0.5, side = Math.abs(v.z), top = nn.y;
-      // speculum on the folded wing: blue patch edged white, on the upper side
-      const spec = t > 0.33 && t < 0.42 && top > 0.42 && top < 0.62;
-      const specEdge = spec && (t < 0.342 || t > 0.408);
-      if (hen) {
-        if (spec) return specEdge ? cWhite : cSpec;
-        if (t < 0.1) return tmp.copy(hLight).multiplyScalar(1.05);
-        henPat(v); if (top > 0.6) tmp.multiplyScalar(0.82); return tmp;
-      }
-      if (spec) return specEdge ? cWhite : cSpec;
-      if (t < 0.05) return cTail;
-      if (t < 0.17) return cRump;
-      if (t > 0.74 && v.y > -0.005) return tmp.copy(cBreast).multiplyScalar(0.9 + 0.2 * N.n2(v.x * 60, v.y * 60));
-      if (top > 0.82) return tmp.copy(cBack).multiplyScalar(0.92 + 0.15 * N.n2(v.x * 50, v.z * 50));
-      if (top > 0.62 && t < 0.7) return tmp.copy(cTert).lerp(cSide, 0.35);
-      return tmp.copy(cSide).multiplyScalar(0.94 + 0.1 * Math.sin(v.y * 900 + v.x * 200)); // fine vermiculation
-    }, () => 0);
-    if (drake) { // curled black feathers on the rump
-      const curl = new THREE.TorusGeometry(0.011, 0.0035, 4, 10, Math.PI * 1.5).rotateZ(-0.6).translate(-0.225, 0.13, 0);
-      body.add(curl, () => cRump, () => 0);
-    }
-    // --- head, built around the neck pivot (0,0,0)
-    const cHeadG = C('#1d5c38'), cHeadG2 = C('#2f7a4c'), cBill = C(drake ? '#d2b84a' : '#c97a34'), cNail = C('#2a2620');
-    const neck = new THREE.CylinderGeometry(0.027, 0.05, 0.11, 10, 4).translate(0, 0.045, 0).rotateZ(-0.15);
-    head.add(neck, (v) => {
-      if (drake) { if (Math.abs(v.y - 0.05) < 0.006) return cWhite; return v.y > 0.05 ? tmp.copy(cHeadG).lerp(cHeadG2, sm(-0.02, 0.03, v.z)) : cBreast; }
-      return henPat(v);
-    }, () => 0);
-    const hg = new THREE.SphereGeometry(1, 16, 10);
-    { const P = hg.attributes.position, v = new V();
-      for (let i = 0; i < P.count; i++) {
-        v.fromBufferAttribute(P, i);
-        if (v.y > 0.2) v.y = 0.2 + (v.y - 0.2) * 0.55; // flat crown
-        if (v.x > 0.3) v.y -= (v.x - 0.3) * 0.25;      // forehead slopes into the bill
-        P.setXYZ(i, 0.06 + v.x * 0.058, HY + v.y * 0.038, v.z * 0.032);
-      }
-      hg.computeVertexNormals(); }
-    head.add(hg, (v) => {
-      if (drake) return tmp.copy(cHeadG).lerp(cHeadG2, sm(-0.01, 0.03, Math.abs(v.z)) * sm(HY - 0.015, HY + 0.015, v.y));
-      // hen: dark crown and eye stripe on buff face
-      const eye = Math.abs(v.y - HY - 0.002) < 0.0055 && v.x > 0.035;
-      if (v.y > HY + 0.022 || eye) return tmp.copy(hDark).multiplyScalar(0.9);
-      return tmp.copy(hLight).lerp(hBase, sm(0.0, 0.06, -v.x + 0.055) * 0.5);
-    }, () => 0);
-    // bill: long, flat, spatulate, slightly drooping, dark nail at the tip
-    const bg = new THREE.SphereGeometry(1, 12, 6);
-    { const P = bg.attributes.position, v = new V();
-      for (let i = 0; i < P.count; i++) {
-        v.fromBufferAttribute(P, i);
-        const u = (v.x + 1) / 2; // 0 base .. 1 tip
-        const w = 0.016 + 0.006 * Math.sin(Math.PI * Math.min(1, u * 1.1)), h = 0.011 * (1 - u * 0.55);
-        P.setXYZ(i, 0.103 + u * 0.062, HY - 0.008 - u * 0.012 + v.y * h, v.z * w);
-      }
-      bg.computeVertexNormals(); }
-    head.add(bg, (v) => (v.x > 0.157 ? cNail : drake ? cBill : (Math.abs(v.z) < 0.008 && v.y > HY - 0.012 && v.x > 0.115 ? cNail : cBill)), () => 0);
-    for (const sd of [-1, 1]) head.add(new THREE.SphereGeometry(0.0055, 6, 4).translate(0.085, HY + 0.006, sd * 0.027), () => C('#0c0b0a'), () => 0);
-    return { body: body.build(), head: head.build() };
-  }
-  const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'duck', 0); mat.transparent = true;
-  const gD = duckGeo(true), gH = duckGeo(false), nh = Math.max(1, n - 1);
-  const meshes = { db: new THREE.InstancedMesh(gD.body, mat, 1), dh: new THREE.InstancedMesh(gD.head, mat, 1), hb: new THREE.InstancedMesh(gH.body, mat, nh), hh: new THREE.InstancedMesh(gH.head, mat, nh) };
-  for (const mm of Object.values(meshes)) { mm.frustumCulled = false; mm.renderOrder = 3; mm.castShadow = false; scene.add(mm); }
-  const setM = (i, mb, mh) => { if (i === 0) { meshes.db.setMatrixAt(0, mb); meshes.dh.setMatrixAt(0, mh); } else { meshes.hb.setMatrixAt(i - 1, mb); meshes.hh.setMatrixAt(i - 1, mh); } };
 
   // ---------- behaviour ----------
   // The flock roams the whole reach (~150 m both ways): banks, backwaters at the reeds, open water, now and then
@@ -287,10 +211,218 @@ export function createDucks(world, Q, scene) {
   let night = false, prevEl = null;
   const mb = new THREE.Matrix4(), mh = new THREE.Matrix4(), mloc = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new V(), tv = new V(), fw = new V();
   const approach = (a, b, r) => a + (b - a) * Math.min(1, r);
+  const lerpN = (a, b, t2) => a + (b - a) * t2;
   const DIRS = [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.45, -1.45, 1.9, -1.9, 2.4, -2.4, 3.0];
   const go = (tgt, st) => { leader.tgtKind = tgt.kind; leader.tgtSide = tgt.side; leader.tgt.copy(tgt); leader.home.copy(tgt); leader.st = st; leader.prog = 0; leader.progP.copy(leader.p); };
 
+  // ---------- flights ----------
+  // Far moves by day and a real scare go by air. Every duck first paddles a little apart (a free circle of ~1.3 m,
+  // so wings never touch), turns to the target and takes off on its own, 0.5-2 s after the one before; the
+  // landing spots are spread 1.6 m apart and the birds come in one after another.
+  const TN = () => 0.5 + 0.75 * GP.duckT;                // touch-down time of the landing
+  const anyAshore = () => ducks.some((k) => k.sh);
+  function startFlight(tgt) {
+    const L = leader;
+    L.st = 'fly'; L.flyTgt = tgt.clone(); L.flyTgt.kind = tgt.kind; L.flyT = 0;
+    const c = new V(); for (const k of ducks) c.add(k.p); c.multiplyScalar(1 / n);
+    const spots = [];
+    // landing spots in a row across the way in (lanes side by side, never crossing), 1.8 m apart
+    let ax = tgt.x - c.x, az = tgt.z - c.z; const al = Math.hypot(ax, az) || 1; ax /= al; az /= al;
+    const SLOTS = [0, 1, -1, 2, -2, 3, -3, 4, -4];
+    let delay = 0.4 + R() * 0.6;
+    ducks.forEach((k, i) => {
+      let spot = null;
+      for (const sl of SLOTS) {
+        const x = tgt.x - az * sl * 1.8 + ax * (R() - 0.5) * 0.6, z = tgt.z + ax * sl * 1.8 + az * (R() - 0.5) * 0.6;
+        if (wet(x, z, -0.25, -9) && spots.every((q2) => Math.hypot(q2.x - x, q2.z - z) > 1.6)) { spot = new V(x, 0, z); break; }
+      }
+      for (let tr = 0; tr < 60 && !spot; tr++) {
+        const a = R() * 6.283, r = 1.6 + R() * 3;
+        const x = tgt.x + Math.cos(a) * r, z = tgt.z + Math.sin(a) * r;
+        if (wet(x, z, -0.25, -9) && spots.every((q2) => Math.hypot(q2.x - x, q2.z - z) > 1.6)) spot = new V(x, 0, z);
+      }
+      spot = spot || tgt.clone(); spots.push(spot);
+      let dx = k.p.x - c.x, dz = k.p.z - c.z; const dl = Math.hypot(dx, dz);
+      if (dl < 0.1) { const a = R() * 6.283; dx = Math.cos(a); dz = Math.sin(a); } else { dx /= dl; dz /= dl; }
+      const sp = new V(k.p.x + dx * 1.1, 0, k.p.z + dz * 1.1);
+      if (!wet(sp.x, sp.z, -0.12, -9)) sp.copy(k.p);
+      k.fly = { ph: 'spread', t: 0, delay, spot, spreadP: sp, rip: 0 };
+      k.act = 'swim'; k.tuck = 0; k.upAmt = 0;
+    });
+    const order = ducks.map((k, i) => i).sort((a, b) => (ducks[b].p.x * ax + ducks[b].p.z * az) - (ducks[a].p.x * ax + ducks[a].p.z * az));
+    for (const i of order) { ducks[i].fly.delay = delay; delay += 0.5 + R() * 1.5; }
+  }
+  // landing run from the current speed down to the slide speed in TN() s
+  const landDist = (v0) => integ((s2) => lerpN(v0, LW.vT, sm(0, TN(), s2)), TN());
+  function flyStep(k, i, dt, t, env) {
+    const F = k.fly, b = birds[i], kind = b.kind;
+    F.t += dt;
+    if (F.ph === 'takeoff') {
+      const r = duckTakeoff(kind, GP, F.t, F.o, true);
+      if (!F.rip && F.t > 0.4 * GP.duckT / 4) { F.rip = 1; env.ripple(F.o.x, F.o.z, 0.5); if (env.splash) env.splash(new V(F.o.x, 0, F.o.z), 0.6); }
+      show(b, r.p, r.pos[0], r.pos[1], r.pos[2], F.o.yaw);
+      k.p.set(r.pos[0], 0, r.pos[2]);
+      if (F.t >= GP.duckT) {
+        // speed at the end of the run: the last step of the takeoff path
+        const r2 = duckTakeoff(kind, GP, F.t - 0.05, F.o, true);
+        F.ph = 'cruise'; F.t = 0; F.x = r.pos[0]; F.y = r.pos[1]; F.z = r.pos[2]; F.yaw = F.o.yaw;
+        F.v = Math.hypot(r.pos[0] - r2.pos[0], r.pos[2] - r2.pos[2]) / 0.05; F.ft = 0;
+      }
+      return;
+    }
+    if (F.ph === 'cruise') {
+      F.ft += dt;
+      const dx = F.spot.x - F.x, dz = F.spot.z - F.z, dist = Math.hypot(dx, dz);
+      let dy = Math.atan2(-dz, dx) - F.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      const turn = Math.max(-0.7 * dt, Math.min(0.7 * dt, dy)); F.yaw += turn;
+      F.v = Math.min(9, F.v + 1.6 * dt);
+      let want = Math.max(2.2, Math.min(10, 2.2 + (dist - 20) * 0.2));
+      // never low over land: clear the ground and the trees on the way ahead (up to the spot), not the ones off to the side
+      const cy = Math.cos(F.yaw), sy = -Math.sin(F.yaw), look = Math.min(30, dist + 4);
+      for (let a2 = 0; a2 <= look; a2 += 3) want = Math.max(want, H(F.x + cy * a2, F.z + sy * a2) + 2.2);
+      for (const tr of world.trunks) {
+        const rx = tr[0] - F.x, rz = tr[1] - F.z, al = rx * cy + rz * sy;
+        if (al > -4 && al < look && Math.abs(rx * sy - rz * cy) < 5) want = Math.max(want, H(tr[0], tr[1]) + (tr[4] || 1.2) + 2.5);
+      }
+      if (dist > 25) want += (i % 3) * 0.6;
+      // keep clear of the others in the air: slow down behind one, drift sideways from one alongside
+      let push = 0;
+      for (let j = 0; j < n; j++) {
+        const o = ducks[j].fly; if (j === i || !o || o.x === undefined || (o.ph !== 'cruise' && o.ph !== 'land')) continue;
+        const ox = (o.ph === 'land' ? birds[j].root.position.x : o.x) - F.x, oz = (o.ph === 'land' ? birds[j].root.position.z : o.z) - F.z, od = Math.hypot(ox, oz);
+        if (od > 4) continue;
+        const ahead = ox * cy + oz * sy, lat = ox * sy - oz * cy;
+        if (ahead > 0) F.v = Math.max(5, F.v - (4 - od) * 1.2 * dt);
+        push += (lat > 0 ? -1 : 1) * (4 - od) * 0.12;
+      }
+      F.yaw += Math.max(-0.3, Math.min(0.3, push)) * dt;
+      const vy = Math.max(-1.5, Math.min(1.5, (want - F.y) * 0.8));
+      F.y += vy * dt;
+      F.x += Math.cos(F.yaw) * F.v * dt; F.z -= Math.sin(F.yaw) * F.v * dt;
+      const p = flyPose(kind, GP, F.ft);
+      p.roll = Math.max(-25, Math.min(25, -turn / dt / D2R * 0.6)); p.pitch -= vy * 4;
+      show(b, p, F.x, F.y, F.z, F.yaw);
+      k.p.set(F.x, 0, F.z);
+      // the landing run starts when the touch-down spot is just its length ahead and the bird flies towards it
+      if (dist <= landDist(F.v) && Math.abs(dy) < 0.35 && F.y < 4.2) {
+        F.ph = 'land'; F.t = 0; F.x0 = F.x; F.z0 = F.z; F.y0 = F.y; F.v0 = F.v;
+        F.yaw = Math.atan2(-dz, dx); F.D = dist; F.S = landDist(F.v);
+      }
+      return;
+    }
+    if (F.ph === 'land') {
+      const tN = TN(), tt = F.t;
+      const r = waterLanding(kind, GP, duckWarp(GP, tt, LW.tTouch, 1.3), ORIGIN, tt);
+      let s2, y;
+      if (tt < tN) { s2 = F.D * integ((q2) => lerpN(F.v0, LW.vT, sm(0, tN, q2)), tt) / F.S; y = F.y0 * (1 - sm(0, tN, tt)); }
+      else { const u = Math.min(1, (tt - tN) / LW.slide); s2 = F.D + LW.vT * LW.slide * (1 - Math.pow(1 - u, 3)) / 3; y = 0; if (!F.touch) { F.touch = 1; env.ripple(F.spot.x, F.spot.z, 0.6); if (env.splash) env.splash(F.spot, 0.7); } }
+      const x = F.x0 + Math.cos(F.yaw) * s2, z = F.z0 - Math.sin(F.yaw) * s2;
+      show(b, r.p, x, y, z, F.yaw);
+      k.p.set(x, 0, z);
+      if (tt >= tN + 2.4) { k.fly = null; k.v.set(0, 0, 0); k.yaw = F.yaw; k.act = 'swim'; k.actT = 4 + R() * 6; k.landP = new V(x + Math.cos(F.yaw) * 0.6, 0, z - Math.sin(F.yaw) * 0.6); }
+    }
+  }
+  // ---------- going ashore ----------
+  // By day, while the flock lingers near a gentle open shore (no reeds, trees, bushes, stones, not by the camp),
+  // a few ducks walk out of the water, stand, preen, sit or stand on one leg, and come back after a while.
+  const near = (list, x, z, pad) => list.some((o) => Math.hypot(o[0] - x, o[1] - z) < o[2] + pad);
+  function shoreSpot(home, cam, r0 = 2) {
+    const reedsNear = reedAll.filter((p) => Math.abs(p.x - home.x) < 14 && Math.abs(p.z - home.z) < 14);
+    const ca = U.uCampA.value;
+    for (let tr = 0, nt = r0 ? 500 : 12; tr < nt; tr++) {
+      const a = R() * 6.283, r = r0 + R() * (r0 ? 14 : 1.5), x = home.x + Math.cos(a) * r, z = home.z + Math.sin(a) * r, h = H(x, z);
+      if (h < 0.03 || h > 0.4) continue;
+      if (Math.abs(H(x + 0.6, z) - H(x - 0.6, z)) > 0.16 || Math.abs(H(x, z + 0.6) - H(x, z - 0.6)) > 0.16) continue;
+      // the way in from the water: first towards the home water, then any side; water within 3 m, no bumps on the way
+      const h0 = Math.atan2(home.z - z, home.x - x);
+      let entry = null, ex = 0, ez = 0;
+      for (let j = 0; j < 12 && !entry; j++) {
+        const aj = h0 + (j & 1 ? 1 : -1) * Math.ceil(j / 2) * 0.52; ex = Math.cos(aj); ez = Math.sin(aj);
+        let prev = h;
+        for (let d = 0.2; d < 3.1; d += 0.2) { const hh = H(x + ex * d, z + ez * d); if (hh > prev + 0.03) break; prev = hh; if (hh < -0.14) { entry = new V(x + ex * d, 0, z + ez * d); break; } }
+      }
+      if (!entry) continue;
+      if (reedsNear.some((p) => Math.hypot(p.x - x, p.z - z) < 1.4)) continue;
+      if (near(world.trunks, x, z, 1.2) || near(world.rockList, x, z, 0.6) || near(world.bushList, x, z, 1.0)) continue;
+      if (Math.hypot(ca.x - x, ca.y - z) < 5 || Math.hypot(ca.z - x, ca.w - z) < 5) continue;
+      if (cam && Math.hypot(cam.x - x, cam.z - z) < 12) continue;
+      return { spot: new V(x, h, z), entry, dir: new V(-ex, 0, -ez) };
+    }
+    return null;
+  }
+  // gentle beaches over the whole river, found once: when there is none next to the flock, it swims to one now and then
+  const beaches = [];
+  for (let i = 0; i < 60000 && beaches.length < 60; i++) {
+    const x = (R() - 0.5) * 320, z = (R() - 0.5) * 320, h = H(x, z); if (h < 0.03 || h > 0.4) continue;
+    const s0 = shoreSpot(new V(x, 0, z), null, 0); if (!s0) continue;
+    const w = s0.entry.clone(); for (let d = 0; d < 6 && H(w.x, w.z) > -0.32; d++) w.addScaledVector(s0.dir, -0.5);
+    if (H(w.x, w.z) > -0.32 || beaches.some((b) => b.distanceTo(w) < 12)) continue;
+    beaches.push(w);
+  }
+  const SHORE_ACTS = [['idle', 0.35], ['preen', 0.3], ['sit', 0.2], ['oneleg', 0.15]];
+  const pickAct = () => { let r = R(); for (const [a, w] of SHORE_ACTS) { if ((r -= w) < 0) return a; } return 'idle'; };
+  function sendAshore(cam) {
+    const s0 = shoreSpot(leader.home, cam); if (!s0) return false;
+    const side = new V(-s0.dir.z, 0, s0.dir.x), m = 1 + Math.floor(R() * Math.min(n, 3));
+    const pick = ducks.map((k, i) => i).sort(() => R() - 0.5).slice(0, m);
+    pick.forEach((i, j) => {
+      const off = (j - (m - 1) / 2) * 0.7, sp = s0.spot.clone().addScaledVector(side, off), en = s0.entry.clone().addScaledVector(side, off * 0.8);
+      sp.y = H(sp.x, sp.z);
+      if (sp.y < 0.02 || sp.y > 0.35 || H(en.x, en.z) > -0.1) return;
+      ducks[i].sh = { ph: 'go', t: 0, spot: sp, entry: en, stay: 25 + R() * 50, act: pickAct(), actT: 0, actDur: 8 + R() * 10, prev: null, bl: 1 };
+    });
+    return true;
+  }
+  const walkSpeed = (kind) => { const r = walkPose(kind, GP, 0); return r.v; };
+  function shoreStep(k, i, dt, t, env, alarm) {
+    const S = k.sh, b = birds[i], kind = b.kind;
+    S.t += dt;
+    if (alarm && (S.ph === 'stay' || S.ph === 'out')) { S.ph = 'turn'; S.t = 0; S.fast = 1; }
+    const fromTo = (A, B2, s2) => [lerpN(A.x, B2.x, s2), lerpN(A.z, B2.z, s2)];
+    if (S.ph === 'out' || S.ph === 'back') {
+      const A = S.ph === 'out' ? S.entry : S.spot, B2 = S.ph === 'out' ? S.spot : S.entry;
+      const D = Math.hypot(B2.x - A.x, B2.z - A.z), vw = walkSpeed(kind) * (S.fast ? 1.8 : 1);
+      S.s = (S.s || 0) + vw * dt; const u = Math.min(1, S.s / D);
+      const [x, z] = fromTo(A, B2, u), yaw = Math.atan2(-(B2.z - A.z), B2.x - A.x);
+      const wp = walkPose(kind, GP, S.s / walkSpeed(kind)).p; wp.onGround = 1;
+      // in the water at the edge the bird swims; out of it, it walks
+      const hh = H(x, z), wet2 = sm(0.0, -0.08, hh);
+      const sw = basePose(kind, 'swim'); paddleFeet(sw, S.s * 2, 1);
+      const pose = wet2 > 0.01 ? blend(normalize(b.sp, wp), normalize(b.sp, sw), wet2) : wp;
+      show(b, pose, x, Math.max(hh, 0) * (1 - wet2), z, yaw);
+      k.p.set(x, 0, z); k.yaw = yaw;
+      if (u >= 1) {
+        if (S.ph === 'out') { S.ph = 'stay'; S.t = 0; S.s = 0; S.actT = 0; }
+        else { k.sh = null; k.v.set(0, 0, 0); k.act = 'swim'; k.actT = 3 + R() * 6; }
+      }
+      return;
+    }
+    if (S.ph === 'turn') {
+      // turn round on the spot towards the water before walking back
+      const yaw0 = Math.atan2(-(S.spot.z - S.entry.z), S.spot.x - S.entry.x), yaw1 = yaw0 + Math.PI;
+      const u = sm(0, S.fast ? 0.5 : 1.0, S.t), yaw = yaw0 + (yaw1 - yaw0) * u;
+      const ph = S.t * 2, a = Math.sin(ph * 6.28) * 2;
+      const p = basePose(kind, 'stand'); p.onGround = 1; p.feet = [[p.feet[0][0] + a, Math.max(0, a)], [p.feet[1][0] - a, Math.max(0, -a)]];
+      const pose = S.prev ? blend(S.prev, normalize(b.sp, p), sm(0, 0.3, S.t)) : p;
+      show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw);
+      if (u >= 1) { S.ph = 'back'; S.t = 0; S.s = 0; }
+      return;
+    }
+    // stay: a chain of short activities on the sand, blended into each other
+    S.actT += dt;
+    if (S.actT > S.actDur) { S.prev = b.cur || null; S.act = pickAct(); S.actT = 0; S.actDur = 8 + R() * 10; S.bl = 0; }
+    if (S.t > S.stay) { S.prev = b.cur || null; S.ph = 'turn'; S.t = 0; return; }
+    const yaw = Math.atan2(-(S.spot.z - S.entry.z), S.spot.x - S.entry.x) + 0.6 * Math.sin(S.t * 0.05 + k.ph);
+    const r = ACTIONS[S.act].f(kind, GP, S.actT + k.ph * 3, ORIGIN);
+    let pose = r.p; pose.onGround = 1;
+    if (S.prev && S.bl < 1) { S.bl = Math.min(1, S.bl + dt / 0.8); pose = blend(S.prev, normalize(b.sp, pose), sm(0, 1, S.bl)); }
+    show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw);
+    S.prev2 = b.cur;
+  }
+
   function update(dt, t, env) {
+    LOD.frame++; LOD.view = env.view || null;
+    if (LOD.view) { LOD.view.updateMatrixWorld(); LOD.m.multiplyMatrices(LOD.view.projectionMatrix, LOD.view.matrixWorldInverse); LOD.fr.setFromProjectionMatrix(LOD.m); }
     dt = Math.min(dt, 0.1);
     const L = leader, cam = env.cam || null;
     // ---- the player (walking only): nearest duck distance
@@ -301,12 +433,17 @@ export function createDucks(world, Q, scene) {
     let wantNight;
     if (env.el === undefined) wantNight = env.night > 0.6;
     else { const el = env.el, rising = prevEl !== null && el > prevEl; prevEl = el; wantNight = night ? !(rising && el > -5) : (!rising && el < 3); }
-    if (wantNight && !night) { night = true; L.napped = false; if (L.st !== 'flee') go(pickSpot(L.p, { night: true, cam, near: true }), 'roost'); }
+    if (wantNight && !night) { night = true; L.napped = false; for (const k of ducks) if (k.sh && k.sh.ph === 'stay') { k.sh.ph = 'turn'; k.sh.t = 0; } if (L.st !== 'flee' && L.st !== 'fly') go(pickSpot(L.p, { night: true, cam, near: true }), 'roost'); }
     if (!wantNight && night) { night = false; if (L.st === 'sleep' || L.st === 'roost') { L.st = 'wake'; L.stT = 25 + R() * 40; } }
     L.wary = Math.max(0, L.wary - dt);
     // alarm: swim off when the player comes closer than 4-5 m (3 m if he crouches or stands still); wakes a sleeping flock
     const fleeR = env.calm ? 3 : 4 + (N.n2(t * 0.02, 5.5) * 0.5 + 0.5);
-    if (cam && dmin < fleeR && L.st !== 'flee') {
+    // the player right next to the flock by day: up into the air, off to another place
+    if (cam && dmin < 2.6 && !night && L.st !== 'fly' && !anyAshore()) {
+      const f = pickSpot(L.p, { cam, away: tv.set(L.p.x - cam.x, 0, L.p.z - cam.z).clone() });
+      if (f && f.distanceTo(L.p) > 20) { startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z); if (env.quack) env.quack(L.p.x, L.p.z, 4 + Math.floor(R() * 4), 1); }
+    }
+    if (cam && dmin < fleeR && L.st !== 'flee' && L.st !== 'fly') {
       const f = fleeSpot(L.p, cam); if (f) {
         go(f, 'flee'); L.stT = 15; L.wary = 20 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z);
         if (R() < 0.65 && env.quack) env.quack(L.p.x, L.p.z, 3 + Math.floor(R() * 4), 1);
@@ -319,7 +456,15 @@ export function createDucks(world, Q, scene) {
     L.stT -= dt;
     let lsp = 0, moving = false;
     tv.subVectors(L.tgt, L.p); const d = tv.length();
-    if (L.st === 'flee') {
+    if (L.st === 'fly') {
+      // the leader waits for the flock to arrive, then takes its place at the target
+      L.flyT += dt;
+      if (ducks.every((k) => !k.fly) || L.flyT > 90) {
+        for (const k of ducks) if (k.fly) { k.fly = null; k.p.copy(L.flyTgt); }
+        const c = new V(); for (const k of ducks) c.add(k.p); c.multiplyScalar(1 / n);
+        L.p.copy(c); L.tgt.copy(c); L.home.copy(c); L.trail.length = 0; L.st = 'linger'; L.stT = 80 + R() * 160; L.visits.push([t, c.x, c.z]);
+      }
+    } else if (L.st === 'flee') {
       moving = d > 1; lsp = 0.95;
       if (!moving || L.stT < 0) {
         // keep going if the player is still close, else settle down warily
@@ -330,7 +475,7 @@ export function createDucks(world, Q, scene) {
     } else if (L.st === 'travel' || L.st === 'roost') {
       moving = d > 1.2; lsp = (L.st === 'roost' ? 0.45 : 0.32) * (0.8 + 0.4 * (N.n2(t * 0.05 + L.ph, 3.1) * 0.5 + 0.5));
       if (alertNow) lsp *= 0.6;
-      if (!moving) { if (L.st === 'roost') { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.side = L.tgtSide; } else { L.st = 'linger'; L.stT = 80 + R() * 160; L.home.copy(L.p); } L.visits.push([t, L.p.x, L.p.z]); }
+      if (!moving) { if (L.st === 'roost') { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.side = L.tgtSide; } else { L.st = 'linger'; L.stT = 80 + R() * 160; L.home.copy(L.p); if (L.toBeach) { L.toBeach = false; L.shoreT = 4 + R() * 6; } } L.visits.push([t, L.p.x, L.p.z]); }
       // full dark and still far from the roost: settle at the nearest shore instead
       if (L.st === 'roost' && env.night > 0.9 && d > 25 && !L.napped) { L.napped = true; const c = shoreNear(L.p, 25); if (c) go(c, 'roost'); }
       // no progress for a long time (blocked) -> another place; going to roost: close enough is good enough
@@ -356,7 +501,24 @@ export function createDucks(world, Q, scene) {
         let nt = rp && far(rp) ? rp : null;
         if (!nt && rp && rp.kind === 'bar') { const alt = barRoost(-rp.side); if (alt && far(alt)) nt = alt; }
         go(nt || pickSpot(L.p, { night: true, cam }), 'roost');
-      } else if (L.stT < 0 && !alertNow) go(pickSpot(L.p, { cam, away: L.wary > 0 && L.fleeFrom ? tv.set(L.p.x - L.fleeFrom.x, 0, L.p.z - L.fleeFrom.z) : null }), 'travel');
+      } else if (L.stT < 0 && !alertNow) {
+        if (anyAshore()) { for (const k of ducks) if (k.sh && k.sh.ph === 'stay') { k.sh.ph = 'turn'; k.sh.t = 0; } L.stT = 5; }
+        else {
+          const f = pickSpot(L.p, { cam, away: L.wary > 0 && L.fleeFrom ? tv.set(L.p.x - L.fleeFrom.x, 0, L.p.z - L.fleeFrom.z) : null });
+          if (!night && f.distanceTo(L.p) > 35 && R() < 0.75) startFlight(f); else go(f, 'travel');
+        }
+      }
+      // going ashore now and then while lingering by day
+      L.shoreT = (L.shoreT === undefined ? 30 + R() * 60 : L.shoreT) - dt;
+      if (L.shoreT < 0 && !night && !alertNow && L.stT > 40 && !anyAshore()) {
+        L.shoreT = 90 + R() * 150;
+        if (R() < 0.7 && !sendAshore(cam)) {
+          // no gentle bank here: now and then swim over to the nearest beach and go ashore there
+          let best = null, bd = 70;
+          for (const b of beaches) { const dd = b.distanceTo(L.p); if (dd < bd && (!cam || Math.hypot(b.x - cam.x, b.z - cam.z) > 14)) { bd = dd; best = b; } }
+          if (best && R() < 0.6) { go(best, 'travel'); L.toBeach = true; }
+        }
+      }
     } else if (L.st === 'wake') {
       if (L.stT < 0) go(pickSpot(L.p, { cam }), 'travel');
     }
@@ -386,6 +548,9 @@ export function createDucks(world, Q, scene) {
     // look direction toward the player (alert heads turn to him now and then)
     for (let i = 0; i < n; i++) {
       const k = ducks[i];
+      // in the air, or on the shore: own motion, not the flock's swimming
+      if (k.fly && k.fly.ph !== 'spread') { flyStep(k, i, dt, t, env); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
+      if (k.sh && k.sh.ph !== 'go') { shoreStep(k, i, dt, t, env, fleeing || alert > 0.6 || night); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
       // personal place in the group: a slowly wandering offset around the leader, sometimes a straggler drifts off;
       // alert or fleeing birds bunch up, sleeping ones lie close together
       k.offTime -= dt;
@@ -399,12 +564,13 @@ export function createDucks(world, Q, scene) {
       k.off.lerp(k.offT, Math.min(1, dt * (fleeing ? 0.6 : 0.15)));
       let goal = sleeping ? leader.home.clone().add(k.off) : leader.p.clone().addScaledVector(side, k.off.x).addScaledVector(leader.dir, k.off.z);
       if (i === 0 && n > 1 && !sleeping) goal.lerp(leader.p, 0.6);
+      if (k.fly) goal = k.fly.spreadP.clone(); else if (k.sh) goal = k.sh.entry.clone(); else if (leader.st === 'fly' && k.landP) goal = k.landP.clone();
       // cut off from the goal by land: head for the furthest point of the leader's trail that is in plain sight
       k.viaT -= dt;
       if (k.viaT <= 0) {
         k.viaT = 0.5 + R() * 0.3; k.via = null;
         const gx = goal.x - k.p.x, gz = goal.z - k.p.z, gd = Math.hypot(gx, gz);
-        if (gd > 2.5 && !clear(k.p.x, k.p.z, gx / gd, gz / gd, gd)) {
+        if (gd > 2.5 && !k.sh && !clear(k.p.x, k.p.z, gx / gd, gz / gd, gd)) {
           field(sleeping ? leader.home : leader.p, t); k.via = wayOut(k.p);
         }
       }
@@ -450,6 +616,34 @@ export function createDucks(world, Q, scene) {
         const tr = (fleeing ? 2.2 : sleeping ? 0.15 : 1.1) * dt;
         k.yaw += Math.max(-tr, Math.min(tr, dy));
       }
+      if (k.fly) {
+        // spread out, turn to the target, wait for a free circle and for one's turn, then take off
+        const F = k.fly; F.t += dt;
+        if (F.hd === undefined) {
+          const h0 = Math.atan2(-(F.spot.z - k.p.z), F.spot.x - k.p.x); F.hd = h0;
+          for (const da of DIRS) { const a2 = h0 + da, dx = Math.cos(a2), dz = -Math.sin(a2); if (clear(k.p.x, k.p.z, dx, dz, 12)) { F.hd = a2; break; } }
+        }
+        const hd = F.hd;
+        if (Math.hypot(F.spreadP.x - k.p.x, F.spreadP.z - k.p.z) < 0.35 || F.t > 4) {
+          let dy = hd - k.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); k.yaw += Math.max(-1.3 * dt, Math.min(1.3 * dt, dy));
+          // a free circle around, and nobody still on the water in the run-up lane ahead
+          const fx = Math.cos(hd), fz = -Math.sin(hd);
+          const free = ducks.every((o) => {
+            if (o === k) return true;
+            const ox = o.p.x - k.p.x, oz = o.p.z - k.p.z, od = Math.hypot(ox, oz);
+            const onWater = !o.fly || o.fly.ph === 'spread' || (o.fly.ph === 'takeoff' && o.fly.t < 1.5);
+            if (!onWater) return true;
+            const ah = ox * fx + oz * fz, lat = Math.abs(ox * fz - oz * fx);
+            return od > 1.3 && !(ah > 0 && ah < 6 && lat < 1.4);
+          });
+          if (Math.abs(dy) < 0.2 && F.t > F.delay && (free || F.t > F.delay + 8)) { F.ph = 'takeoff'; F.t = 0; F.o = { x: k.p.x, y: 0, z: k.p.z, yaw: k.yaw }; }
+        }
+      }
+      if (k.sh && k.sh.ph === 'go') {
+        k.sh.t += dt;
+        if (Math.hypot(k.sh.entry.x - k.p.x, k.sh.entry.z - k.p.z) < 0.4) { k.sh.ph = 'out'; k.sh.t = 0; k.sh.s = 0; }
+        else if (k.sh.t > 40 || fleeing) k.sh = null;
+      }
       // activities: look around, preen, dabble, tail-up feeding (not when alert, fleeing or asleep)
       k.actT -= dt;
       const busy = alert > 0.4 || fleeing || sleeping || night;
@@ -486,18 +680,30 @@ export function createDucks(world, Q, scene) {
       k.hPitch = approach(k.hPitch, hp, dt * 4);
       k.hYaw = approach(k.hYaw, k.hYawT, dt * (k.act === 'preen' ? 3 : alert > 0.5 ? 4 : 2.2));
       k.roll = 0.025 * Math.sin(k.stroke) * Math.min(1, spd / 0.2);
-      // body transform: bobbing on the water, tail-up feeding tips the body forward around its middle
-      const y = Math.sin(t * (sleeping ? 1.1 : 2) + k.ph) * 0.006 - 0.018 - k.upAmt * 0.05;
-      e.set(k.roll + Math.sin(t * 0.7 + k.ph) * 0.015 * k.tuck, k.yaw, -k.upAmt * 1.25, 'YZX'); q.setFromEuler(e);
-      mb.compose(new V(k.p.x, y, k.p.z), q, sc.set(1, 1, 1));
-      // head: gentle forward-back stroke bob (small amplitude), turns, dips; tucked: turned ~170 deg, lowered onto the back
-      const bob = Math.sin(k.stroke) * (0.004 + 0.008 * Math.min(1, spd / 0.3)) * (k.act === 'swim' ? 1 : 0.2) * (1 - k.tuck);
+      // ---- the bird on the water: swim pose, paddling, head turns, dabbling, tail-up feeding, preening, sleep
       const tk = k.tuck * k.tuck * (3 - 2 * k.tuck);
-      const hyaw = k.hYaw * (1 - tk) + k.tuckSide * 2.95 * tk, hpit = (k.hPitch + k.upAmt * 0.5) * (1 - tk) + 0.3 * tk;
-      e.set(0, hyaw, -hpit, 'YZX'); q.setFromEuler(e);
-      mloc.compose(new V(PIVOT.x + bob - 0.03 * tk, PIVOT.y + 0.004 * tk, 0), q, sc.set(1, 1 - 0.2 * tk, 1));
-      mh.multiplyMatrices(mb, mloc);
-      setM(i, mb, mh);
+      const b = birds[i], pz = basePose(b.kind, 'swim');
+      paddleFeet(pz, k.stroke / (Math.PI * 2) * 0.55, 0.12 + 0.88 * Math.min(1, spd / 0.25));
+      pz.pos = [pz.pos[0], pz.pos[1] + GP.waterLine + 0.5 * Math.sin(t * (sleeping ? 1.1 : 2) + k.ph)];
+      pz.neckYaw = k.hYaw / D2R * (1 - tk);
+      pz.neck = pz.neck.map((v, j) => v + 10 * alert * (j === 0 ? 1 : 0.5));
+      // dabbling: bill in the water in front
+      const dab = Math.max(0, Math.min(1, k.hPitch / 1.1));
+      pz.neck = pz.neck.map((v, j) => lerpN(v, [35, -5, -45][j], dab)); pz.head = lerpN(pz.head, -55, dab);
+      // tail-up feeding: the body tips forward round its middle, head and neck under water
+      if (k.upAmt > 0.01) {
+        const u = k.upAmt;
+        pz.pitch = lerpN(pz.pitch, -78, u); pz.tail = lerpN(pz.tail, 40, u);
+        pz.neck = pz.neck.map((v, j) => lerpN(v, [-10, -20, -30][j], u)); pz.head = lerpN(pz.head, -80, u);
+        pz.pos = [pz.pos[0], pz.pos[1] - 5 * u];
+        pz.feet = pz.feet.map((f) => [f[0] - 4 * u, f[1] + 4 * u]);
+      }
+      // preening on the water and sleeping with the head laid back
+      k.prn = approach(k.prn || 0, k.act === 'preen' ? 1 : 0, dt * 3);
+      if (k.prn > 0.01) { pz.preen = k.prn; pz.preenSide = k.hYawT >= 0 ? 1 : -1; pz.nib = t + k.ph; }
+      if (tk > 0.01) { pz.preen = Math.max(pz.preen || 0, tk * 0.85); pz.preenSide = k.tuckSide; pz.nib = 0; pz.neckScale = lerpN(1, 0.8, tk); }
+      pz.roll = k.roll / D2R;
+      show(b, pz, k.p.x, 0, k.p.z, k.yaw);
       // wake data for the water shader
       if (i < 6) {
         fw.set(Math.cos(k.yaw), 0, -Math.sin(k.yaw));
@@ -505,8 +711,10 @@ export function createDucks(world, Q, scene) {
       }
     }
     for (let i = n; i < 6; i++) U.uDuck.value[i].set(0, 0, 0, 0);
-    for (const mm of Object.values(meshes)) mm.instanceMatrix.needsUpdate = true;
   }
-  function dispose() { for (const mm of Object.values(meshes)) { mm.geometry.dispose(); scene.remove(mm); } mat.dispose(); for (const v of U.uDuck.value) v.set(0, 0, 0, 0); }
-  return { meshes, update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
+  function dispose() {
+    for (const b of birds) { b.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(b.root); }
+    for (const v of U.uDuck.value) v.set(0, 0, 0, 0);
+  }
+  return { meshes, birds, debug: { fly: (x, z) => startFlight(new V(x, 0, z)), ashore: (x, z) => { if (x !== undefined) leader.home.set(x, 0, z); return sendAshore(null); }, beaches } , update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
 }

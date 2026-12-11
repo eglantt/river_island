@@ -165,6 +165,20 @@ class CardBatch {
 }
 
 // one shared material family: vertex colours with a separate colour for the back face
+// adds the back-face colour (and a little translucency) to any vertex-coloured material; chains an existing hook
+export function cardify(m) {
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    if (prev) prev(sh, r);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 colorB;\nvarying vec3 vColB;')
+      .replace('#include <color_vertex>', '#include <color_vertex>\nvColB = colorB;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vColB;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= gl_FrontFacing ? vec3(1.0) : vColB / max(vColor, vec3(0.02));');
+  };
+  const key = m.customProgramCacheKey ? m.customProgramCacheKey.bind(m) : () => '';
+  m.customProgramCacheKey = () => key() + '|birdcard';
+  return m;
+}
 function cardMaterial() {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.85, metalness: 0 });
   m.onBeforeCompile = (sh) => {
@@ -211,10 +225,19 @@ function torsoShape(sp) {
   };
   let hmax = 0;
   for (let i = 0; i <= 80; i++) { const [lo, hi] = slice(lerp(x0, x1, i / 80)); hmax = Math.max(hmax, hi - lo); }
-  const section = (x) => {
-    if (x <= x0 || x >= x1) return null;
+  const exact = (x) => {
     const [lo, hi] = slice(x);
     return [(lo + hi) / 2, (hi - lo) / 2, sp.W / 2 * Math.pow(Math.max(0, (hi - lo) / hmax), 1.1)];
+  };
+  // the cross-sections are asked for every posed vertex near the body: a fine table instead of cutting the outline each time
+  const NT = 1024, TB = new Float32Array((NT + 1) * 3);
+  for (let i = 0; i <= NT; i++) { const q = exact(lerp(x0, x1, i / NT)); TB[i * 3] = q[0]; TB[i * 3 + 1] = q[1]; TB[i * 3 + 2] = q[2]; }
+  const section = (x) => {
+    if (x <= x0 || x >= x1) return null;
+    const f = (x - x0) / (x1 - x0) * NT, i = Math.min(NT - 1, Math.floor(f)), u = f - i, a = i * 3, b = a + 3;
+    // the very ends are steep: cut them exactly
+    if (i < 2 || i > NT - 3) return exact(x);
+    return [TB[a] + (TB[b] - TB[a]) * u, TB[a + 1] + (TB[b + 1] - TB[a + 1]) * u, TB[a + 2] + (TB[b + 2] - TB[a + 2]) * u];
   };
   sp._shape = { x0, x1, section };
   return sp._shape;
@@ -365,11 +388,14 @@ function legIK(K, F, lt, la) {
 }
 
 // ------------------------------------------------------------------ the bird
-export function createBird(kind) {
+// opt.mat(params) -> material for the body parts, opt.card() -> material for the feather cards, opt.shadow
+export function createBird(kind, opt = {}) {
+  const MAT = opt.mat || ((p) => new THREE.MeshStandardMaterial(p));
+  const SH = opt.shadow !== false;
   const sp = SPECIES[kind], pal = palette(kind);
   const root = new THREE.Group(); root.scale.setScalar(0.01 * (sp.k || 1)); root.rotation.order = 'YXZ';   // yaw (set by the lab) outside the body roll
   const torsoG = new THREE.Group(); root.add(torsoG);
-  const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  const bodyMat = MAT({ vertexColors: true, roughness: 0.9 });
   const torso = new THREE.Mesh(torsoGeometry(sp, kind), bodyMat); torso.castShadow = true; torsoG.add(torso);
   // neck tube (root-local, rebuilt per frame)
   const NRING = 16, NSEG = 14;
@@ -393,36 +419,36 @@ export function createBird(kind) {
   }
   const head = new THREE.Group(); root.add(head);
   const headM = new THREE.Mesh(headGeometry(sp, kind), bodyMat); headM.castShadow = true; head.add(headM);
-  const billM = new THREE.Mesh(billGeometry(sp, kind), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5 }));
+  const billM = new THREE.Mesh(billGeometry(sp, kind), MAT({ vertexColors: true, roughness: 0.5 }));
   billM.position.set(sp.headA * 0.82, -sp.headB * 0.18, 0); billM.castShadow = true; head.add(billM);
   for (const s of [-1, 1]) {
     const ex = sp.headA * 0.32, ey = sp.headB * 0.22;
     const ez = sp.headW * Math.sqrt(Math.max(0, 1 - (ex / sp.headA) ** 2 - (ey / sp.headB) ** 2));
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(kind === 'gull' ? 0.5 : 0.42, 10, 8), new THREE.MeshStandardMaterial({ color: pal.eye, roughness: 0.2 }));
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(kind === 'gull' ? 0.5 : 0.42, 10, 8), MAT({ color: pal.eye, roughness: 0.2 }));
     eye.position.set(ex, ey, s * ez * 0.97); head.add(eye);
     if (kind === 'gull') {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.12, 6, 14), new THREE.MeshStandardMaterial({ color: pal.ring }));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.12, 6, 14), MAT({ color: pal.ring }));
       ring.position.copy(eye.position); ring.position.z += s * 0.06; head.add(ring);
       const pu = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), new THREE.MeshBasicMaterial({ color: 0x111111 }));
       pu.position.copy(eye.position); pu.position.z += s * 0.38; head.add(pu);
     }
   }
   // legs
-  const legMat = new THREE.MeshStandardMaterial({ color: sp.leg, roughness: 0.6 });
-  const featherLeg = new THREE.MeshStandardMaterial({ color: kind === 'drake' ? pal.belly : pal.body, roughness: 0.9 });
+  const legMat = MAT({ color: sp.leg, roughness: 0.6 });
+  const featherLeg = MAT({ color: kind === 'drake' ? pal.belly : pal.body, roughness: 0.9 });
   const cyl = new THREE.CylinderGeometry(1, 1, 1, 8);
   const ball = new THREE.SphereGeometry(1, 8, 6);
   const footG = footGeometry(sp);
   const legs = [0, 1].map(() => {
     const L = {
       thigh: new THREE.Mesh(cyl, featherLeg), shin: new THREE.Mesh(cyl, legMat), tars: new THREE.Mesh(cyl, legMat),
-      ank: new THREE.Mesh(ball, legMat), foot: new THREE.Mesh(footG, new THREE.MeshStandardMaterial({ color: sp.leg, roughness: 0.6, side: THREE.DoubleSide })),
+      ank: new THREE.Mesh(ball, legMat), foot: new THREE.Mesh(footG, MAT({ color: sp.leg, roughness: 0.6, side: THREE.DoubleSide })),
     };
     for (const k in L) { L[k].castShadow = true; root.add(L[k]); }
     return L;
   });
   // wings + tail: feather cards
-  const cardMat = cardMaterial();
+  const cardMat = opt.card ? opt.card() : cardMaterial();
   const wings = [false, true].map((left) => {
     const B = new CardBatch();
     const wp0 = wingPlane(sp, 0);
@@ -735,6 +761,7 @@ export function createBird(kind) {
     tail.done();
     return { chain, HC, legOut, wingOut };
   }
+  if (!SH) root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
   // once: folded-wing fit, then the winding of the wing cards (on an open horizontal wing)
   for (const W of wings) poseWing(W, { elev: 0, fold: 0 }, [0, 0, 0]);
   for (const W of wings) W.B.index(new THREE.Vector3(0, 1, 0));
