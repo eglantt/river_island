@@ -1175,7 +1175,7 @@ export function buildWorld(seed, Q) {
   // reeds along all shores (island + near banks)
   sec(8);
   const spawn0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
-  const reedPts = [], reedClusters = [], reedBeds = [];  // reedBeds: [x, z, r] places among the stems (for the ducks in the rain)
+  const reedPts = [], reedClusters = [], reedBeds = [], forestNear = [];  // forestNear: [x, z, conifer] bank trees within ~30 m of the water  // reedBeds: [x, z, r] places among the stems (for the ducks in the rain)
   {
     // clump centres: island shoreline and both river banks
     for (let t = 0; t < 4000 && reedClusters.length < 26; t++) {
@@ -1442,11 +1442,21 @@ export function buildWorld(seed, Q) {
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'forest', 0.25);
     const ftint = new THREE.Color();
     // one placement: returns [matrix, colour, distance from the water] or null
+    // the row along the water: not closer than ~7.5 m to the real water (the design width of the river is not
+    // the waterline everywhere) and the trees of the first row ~6 m apart
+    const waterNear = (x, z, r) => { for (let j = 0; j < 8; j++) { const a = j * 0.785; if (H(x + Math.cos(a) * r, z + Math.sin(a) * r) < 0.05) return true; } return false; };
+    const row = [];
+    const firstRow = (x, z) => { for (const r of [9, 11, 13]) for (let j = 0; j < 16; j++) { const a = j * 0.3927; if (H(x + Math.cos(a) * r, z + Math.sin(a) * r) < 0.05) return true; } return false; };
     const placeOne = (con, far) => {
       for (let t = 0; t < 40; t++) {
         const x = (R() * 2 - 1) * (far ? 1050 : 430), side = R() < 0.5 ? -1 : 1;
-        const bd = far ? 75 + R() * 900 : 6 + Math.pow(R(), 2.2) * 75;
-        const z = mz(x) + side * (hwAt(x) + bd);
+        let bd = far ? 75 + R() * 900 : 6 + Math.pow(R(), 2.2) * 75;
+        let z = mz(x) + side * (hwAt(x) + bd);
+        if (!far) {
+          let k = 0;
+          while (k < 12 && (waterNear(x, z, 3.5) || waterNear(x, z, 7.5) || (firstRow(x, z) && row.some((q) => Math.hypot(q[0] - x, q[1] - z) < 6)))) { bd += 1.5; z += side * 1.5; k++; }
+          if (k >= 12) continue;
+        }
         if (Math.abs(z) > 1150) continue;
         const h = H(x, z); if (h < 0.7) continue;
         if (N.fbm(x * 0.012, z * 0.012, 2) < -0.32) continue;
@@ -1455,6 +1465,8 @@ export function buildWorld(seed, Q) {
         const s = (0.75 + R() * 0.7) * (far ? 1.35 : 1) * (con ? 1.1 : 1);
         dummy.position.set(x, h, z); dummy.rotation.set((R() - 0.5) * 0.08, R() * 6.28, (R() - 0.5) * 0.08); dummy.scale.set(s, s * (0.85 + R() * 0.4), s); dummy.updateMatrix();
         const col = con ? new THREE.Color().setHSL(0.27 + R() * 0.06, 0.1 + R() * 0.14, 0.5 + R() * 0.1).multiplyScalar(2.15) : new THREE.Color().setHSL(0.2 + R() * 0.06, 0.12 + R() * 0.12, 0.45 + R() * 0.1).multiplyScalar(2.1);
+        if (!far && firstRow(x, z)) row.push([x, z]);
+        if (!far && bd < 30) forestNear.push([x, z, con ? 1 : 0]);
         return [dummy.matrix.clone(), col, bd];
       }
       return null;
@@ -1464,7 +1476,18 @@ export function buildWorld(seed, Q) {
       list.forEach(([m4, c], i) => { m.setMatrixAt(i, m4); m.setColorAt(i, c); });
       m.count = list.length; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.frustumCulled = false; group.add(m); return m;
     };
-    const pairL = (trunkGeo, folGeo, list) => { const fm = fromList(folGeo, fmat, list); fm.customDepthMaterial = FM.depth; return [fromList(trunkGeo, mat, list), fm]; };
+    // the trees near the water (within 30 m of it, around the island's reach) cast shadows, the rest do not
+    const castsShadow = (r) => Q.shadows && r[2] < 30 && Math.abs(r[0].elements[12]) < 110;
+    const pairL = (trunkGeo, folGeo, list) => {
+      const out = [];
+      for (const cast of [true, false]) {
+        const L = list.filter((r) => !!castsShadow(r) === cast); if (!L.length && !(cast === false && !out.length)) continue;
+        const fm = fromList(folGeo, fmat, L); fm.customDepthMaterial = FM.depth; const tm = fromList(trunkGeo, mat, L);
+        if (cast) { fm.castShadow = true; tm.castShadow = true; }
+        out.push(tm, fm);
+      }
+      return out;
+    };
     const dtB = decT.build();
     // broadleaves as before
     const gen = (con, far, n) => { const L = []; for (let i = 0; i < n; i++) { const r = placeOne(con, far); if (r) L.push(r); } return L; };
@@ -1698,7 +1721,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, spawn, onIsland };
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

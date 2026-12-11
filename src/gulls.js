@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { rng } from './noise.js';
-import { patch } from './shaders.js';
+import { patch, U } from './shaders.js';
 import { createBird, cardify } from './birdlab/rig.js';
 import { normalize, blend } from './birdlab/poses.js';
 import { ANIM_DEF, ACTIONS, basePose, flyPose, walkPose, paddleFeet } from './birdlab/actions.js';
@@ -15,6 +15,9 @@ export function createGulls(world, Q, scene) {
   const lerp = (a, b, t) => a + (b - a) * t;
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   const GP = Object.assign({}, ANIM_DEF, { speed: 2.4 });
+  // the run on the water: longer (about 1.8 m of pattering) and a gentler pick-up than the game speed would give
+  const GPW = Object.assign({}, ANIM_DEF, { speed: 1.2, gullRunT: 2.5 });
+  const RUN_W = 2.5 + 2.0;                   // run + climb until level flight takes over
   const ORIGIN = { x: 0, y: 0, z: 0, yaw: 0 };
   const MAT = (p) => patch(new THREE.MeshLambertMaterial({ vertexColors: !!p.vertexColors, color: p.color != null ? p.color : 0xffffff, side: p.side || THREE.FrontSide }), 'duck', 0);
   const CARD = () => cardify(patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'duck', 0));
@@ -232,7 +235,16 @@ export function createGulls(world, Q, scene) {
     const r = ACTIONS[water ? 'landWater' : 'landGround'].f('gull', GP, g.t, P.o);
     g.x = r.pos[0]; g.y = r.pos[1]; g.z = r.pos[2]; g.yaw = r.yaw;
     show(g.b, r.p, g.x, g.y, g.z, g.yaw);
-    if (water && !g.touch && g.t > 2.3) { g.touch = 1; env.ripple(g.x, g.z, 0.6); if (env.splash) env.splash(new V(g.x, 0, g.z), 0.6); }
+    const fx = env.fx, cy = Math.cos(g.yaw), sy = -Math.sin(g.yaw);
+    if (water && !g.touch && g.t > 2.3) {
+      g.touch = 1; env.ripple(g.x, g.z, 0.6); if (env.splash) env.splash(new V(g.x, 0, g.z), 0.6);
+      if (fx) { fx.splash(g.x, g.z, 1.7, cy * 0.7, sy * 0.7); fx.ring(g.x, g.z, 0.12, 1.0, 2.3, 0.55); fx.ring(g.x, g.z, 0.1, 0.38, 1.2, 0.5, 1); }
+    }
+    if (water && fx) {
+      g.sp = (g.sp || 0) - dt;
+      if (g.t > 2.3 && g.t < 3.5 && g.sp < 0) { g.sp = 0.11; fx.splash(g.x + cy * 0.18, g.z + sy * 0.18, 0.45, cy * 0.5, sy * 0.5); fx.ring(g.x, g.z, 0.07, 0.45, 1.4, 0.35); }
+      else if (g.t > 1.7 && g.t < 2.3 && g.sp < 0) { g.sp = 0.15; for (const sd of [-1, 1]) fx.spray(g.x + sy * sd * 0.5, 0, g.z - cy * sd * 0.5, 2, 0.8, 0.3); }
+    }
     if (g.t >= (water ? 4.6 : 4.2)) {
       g.touch = 0; g.site = P.site; g.plan = null; g.prev = cap(g.b); g.bl = 0; g.t = 0;
       g.st = water ? 'water' : 'ground'; g.y = water ? 0 : H(g.x, g.z);
@@ -305,19 +317,40 @@ export function createGulls(world, Q, scene) {
   function startTakeoff(g, env) {
     const water = g.st === 'water';
     const yaw = takeoffYaw(g.x, g.z, env.cam);
-    g.tk = { water, o: { x: g.x, y: water ? 0 : H(g.x, g.z), z: g.z, yaw } };
-    g.prev = cap(g.b); g.st = 'takeoff'; g.t = 0; g.splT = 0;
+    g.tk = { water, o: { x: g.x, y: water ? 0 : H(g.x, g.z), z: g.z, yaw }, yaw0: g.yaw };
+    // on the water it first turns calmly to the heading (paddling round), then lifts the wings and runs
+    g.tk.prep = water ? 0.6 + Math.abs(wrap(yaw - g.yaw)) / Math.PI * 0.9 : 0;
+    g.prev = cap(g.b); g.st = 'takeoff'; g.t = 0; g.splT = 0; g.lastSpl = 0;
   }
   function stepTakeoff(g, dt, env) {
     g.t += dt;
-    const K = g.tk, A = ACTIONS[K.water ? 'takeoffWater' : 'takeoffGround'];
-    const r = A.f('gull', GP, g.t, K.o);
-    // turning to the take-off heading first is quick: blend from the pose it stood in
-    let pose = r.p; if (g.prev && g.t < 0.3) pose = blend(g.prev, normalize(g.b.sp, pose), sm(0, 0.3, g.t));
+    const K = g.tk, fx = env.fx;
+    if (g.t < K.prep) {
+      const u = sm(0, K.prep, g.t), yaw = K.yaw0 + wrap(K.o.yaw - K.yaw0) * u;
+      const p = basePose('gull', 'swim'); paddleFeet(p, g.t * 1.2, 0.8); p.pos = [p.pos[0], p.pos[1] + GP.waterLine];
+      const pose = g.prev ? blend(g.prev, normalize(g.b.sp, p), sm(0, 0.4, g.t)) : p;
+      show(g.b, pose, K.o.x, 0, K.o.z, yaw); g.yaw = yaw;
+      if (g.t > K.prep - dt) g.prev = cap(g.b);
+      return;
+    }
+    const tt = g.t - K.prep, P = K.water ? GPW : GP, A = ACTIONS[K.water ? 'takeoffWater' : 'takeoffGround'];
+    const r = A.f('gull', P, tt, K.o);
+    let pose = r.p; if (g.prev && tt < 0.35) pose = blend(g.prev, normalize(g.b.sp, pose), sm(0, 0.35, tt));
     show(g.b, pose, r.pos[0], r.pos[1], r.pos[2], r.yaw);
-    if (K.water && r.splash > 0.6) { g.splT -= dt; if (g.splT < 0) { g.splT = 0.18; env.ripple(r.pos[0], r.pos[2], 0.25); if (env.splash) env.splash(new V(r.pos[0], 0, r.pos[2]), 0.35); } }
-    if (g.t >= 3.6) {
-      const r2 = A.f('gull', GP, g.t - 0.05, K.o);
+    if (K.water) {
+      // every foot slap on the run: spray thrown back, a small ring; the first push and the wing tips touching the water
+      const cy = Math.cos(r.yaw), sy = -Math.sin(r.yaw), sp = r.splash || 0;
+      if (sp > 0.9 && g.lastSpl <= 0.9 && r.pos[1] < 0.35) {
+        const fx0 = r.pos[0] - cy * 0.05, fz0 = r.pos[2] - sy * 0.05;
+        if (fx) { fx.splash(fx0, fz0, 0.7, -cy * 0.45, -sy * 0.45); fx.ring(fx0, fz0, 0.03, 0.28, 1.1, 0.42); }
+        g.splT -= 1; if (g.splT < 0) { g.splT = 2; env.ripple(fx0, fz0, 0.25); if (env.splash) env.splash(new V(fx0, 0, fz0), 0.3); }
+      }
+      g.lastSpl = sp;
+      if (fx && tt < 0.1 && !K.push) { K.push = 1; fx.ring(K.o.x, K.o.z, 0.1, 0.8, 2.0, 0.5); fx.ring(K.o.x, K.o.z, 0.08, 0.3, 1.0, 0.45, 1); }
+      if (fx && tt < P.gullRunT && R() < dt * 2.5) for (const sd of [-1, 1]) fx.spray(r.pos[0] + sy * sd * 0.6, 0, r.pos[2] - cy * sd * 0.6, 2, 0.7, 0.25);
+    }
+    if (tt >= (K.water ? RUN_W : 3.6)) {
+      const r2 = A.f('gull', P, tt - 0.05, K.o);
       g.x = r.pos[0]; g.y = r.pos[1]; g.z = r.pos[2]; g.yaw = r.yaw; g.v = Math.max(4, Math.hypot(r.pos[0] - r2.pos[0], r.pos[2] - r2.pos[2]) / 0.05);
       g.st = 'air'; g.ft = 0; g.airT = 0; g.airDur = 40 + R() * 80; g.mode = 'soar'; g.modeT = 20 + R() * 30; newWaypoint(g); g.wpY = Math.max(g.wpY, 9);
     }
@@ -334,6 +367,9 @@ export function createGulls(world, Q, scene) {
     else { const el = env.el, rising = prevEl !== null && el > prevEl; prevEl = el; wantNight = night ? !(rising && el > -5) : (!rising && el < 3); }
     if (wantNight !== night) { night = wantNight; for (const g of gulls) g.nightT = night ? R() * 90 : R() * 300; }
     for (const g of gulls) {
+      // the water over a swimming gull's feet (slots 6-8)
+      const wOn = g.st === 'water' || (g.st === 'takeoff' && g.tk && g.tk.water && g.t < g.tk.prep + 1.2) || (g.st === 'land' && g.plan && g.plan.kind === 'water' && g.t > 2.6);
+      U.uBirdW.value[6 + g.i].set(g.b.root.position.x, g.b.root.position.z, g.b.root.rotation.y, wOn ? 1.25 : 0);
       // each bird turns in (or wakes up) in its own time
       if (g.night !== night && (g.nightT -= dt) < 0) {
         g.night = night;
@@ -359,6 +395,6 @@ export function createGulls(world, Q, scene) {
     for (const g of gulls) { if (g.st === 'ground' || g.st === 'water') o.push({ x: g.x, z: g.z }); if (g.plan) o.push({ x: g.plan.P.x, z: g.plan.P.z }); }
     return o;
   }
-  function dispose() { for (const b of birds) { b.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(b.root); } }
+  function dispose() { for (let i = 6; i < 9; i++) U.uBirdW.value[i].set(0, 0, 0, 0); for (const b of birds) { b.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(b.root); } }
   return { update, dispose, list: () => gulls, birds, occupied, sites, debug: { planLanding, startTakeoff } };
 }

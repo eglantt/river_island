@@ -14,6 +14,8 @@ export const U = {
   uSunCol: { value: new THREE.Color() }, uCloudLit: { value: new THREE.Color() }, uCloudDark: { value: new THREE.Color() },
   uAmb: { value: new THREE.Color() }, uWet: { value: 0 }, uRain: { value: 0 }, uFlash: { value: 0 },
   uDuck: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+  // swimming birds for the clearer water over their feet: x, z, heading, size (0: none); 0-5 ducks, 6-8 gulls
+  uBirdW: { value: Array.from({ length: 9 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   uSnk: { value: Array.from({ length: 72 }, () => new THREE.Vector4(0, 0, -100, 0)) }, uSnB: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   uRip: { value: [new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0)] },
   uCam: { value: new THREE.Vector3() }, uMist: { value: 0 }, uFogCol: { value: new THREE.Color() },
@@ -467,7 +469,7 @@ export function waterMaterial() {
       #include <fog_pars_fragment>
       uniform sampler2D tNoise, tWaterN, tDepth, tHzn; uniform vec2 uCloudOff, uWindDir; uniform float uCover, uDark, uSunVis, uTime, uRain, uWind, uMoonVis, uFlash, uNight, uSunOcc, uMoonOcc;
       uniform vec3 uSunDir, uMoonDir, uZen, uHor, uGlow, uSunCol, uCloudLit, uCloudDark, uAmb, uCam, uSkyFog, uMtnK; uniform float uFogSky; uniform vec4 uLee; uniform vec3 uLeeS;
-      uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
+      uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
       varying vec3 vWp;
       ${CLOUD}${SKYFN}
       float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -621,6 +623,22 @@ export function waterMaterial() {
         float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
+        // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
+        // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
+        // surface itself (ripples, glints, sky) is left as it is
+        {
+          float bw = 0.0;
+          for (int i = 0; i < 9; i++) {
+            vec4 b = uBirdW[i]; if (b.w <= 0.0) continue;
+            vec2 dv = vWp.xz - b.xy; if (dot(dv, dv) > 0.2 * b.w * b.w) continue;
+            vec2 f = vec2(cos(b.z), -sin(b.z));
+            float a = dot(dv, f) + 0.03 * b.w, l = dot(dv, vec2(-f.y, f.x));
+            float e = length(vec2(a / (0.17 * b.w), l / (0.11 * b.w)));
+            bw = max(bw, 1.0 - smoothstep(0.3, 1.0, e));
+          }
+          float deepK = smoothstep(1.0, 1.8, depth) * smoothstep(0.25, 0.65, dot(N, V));
+          alpha = mix(alpha, alpha * 0.38, bw * deepK);
+        }
         gl_FragColor = vec4(col, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

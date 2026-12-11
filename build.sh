@@ -31,5 +31,14 @@ open('birds-demo.html', 'w', encoding='utf-8').write(t.replace('/*BUNDLE*/', b))
 PY
 rm -f dist/birds.js
 ls -l birds-demo.html
+# rucksack page: the new rucksack on its own, orbit camera
+npx esbuild src/backpack-demo.js --bundle --minify --format=iife --target=es2019 --outfile=dist/pack.js --log-level=warning
+python3 - <<'PY'
+b = open('dist/pack.js', encoding='utf-8').read().replace('</script', '<\\/script')
+html = '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Остров на реке — рюкзак</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#d9dcd6}canvas{display:block}#n{position:fixed;left:12px;top:10px;font:14px system-ui,sans-serif;color:#333}</style></head><body><div id="n">Рюкзак ~60 л. Перетаскивайте, чтобы повернуть; колесо — приблизить.</div><script>' + b + '</script></body></html>'
+open('backpack-demo.html', 'w', encoding='utf-8').write(html)
+PY
+rm -f dist/pack.js
+ls -l backpack-demo.html
 python3 gen_pwa.py
 ls -l index.html

@@ -166,7 +166,7 @@ A.fly = { name: 'Летит', where: 'air', dur: 10, loop: true, f(kind, P, t, o
 // the gull runs before it lifts off: steps get quicker, the distance is what the feet push back (no sliding)
 function gullRun(kind, P, t, o, water) {
   const sp = SPECIES[kind], st = base(kind, 'stand'), sw = base(kind, 'swim');
-  const T = 1.6, S = 12, STC = 0.45;              // run time, step length (cm), stance share
+  const T = P.gullRunT || 1.6, S = 12, STC = 0.45;   // run time (the game uses a longer run on the water), step length (cm), stance share
   const tr = Math.min(t, T), phase = 2.2 * tr + 0.3 * tr * tr, fq = 2.2 + 0.6 * tr;
   const k = 0.01 * sp.k, vRun = S / STC * k * fq;
   let f = S / STC * k * phase;

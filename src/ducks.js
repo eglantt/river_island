@@ -271,7 +271,21 @@ export function createDucks(world, Q, scene) {
     F.t += dt;
     if (F.ph === 'takeoff') {
       const r = duckTakeoff(kind, GP, F.t, F.o, true);
-      if (!F.rip && F.t > 0.4 * GP.duckT / 4) { F.rip = 1; env.ripple(F.o.x, F.o.z, 0.5); if (env.splash) env.splash(new V(F.o.x, 0, F.o.z), 0.6); }
+      const K = GP.duckT / 4, fx = env.fx, cy = Math.cos(F.o.yaw), sy = -Math.sin(F.o.yaw);
+      // the push off the water: a burst from under the body, a wide ring and foam
+      if (!F.rip && F.t > 0.42 * K) {
+        F.rip = 1; env.ripple(F.o.x, F.o.z, 0.5); if (env.splash) env.splash(new V(F.o.x, 0, F.o.z), 0.9);
+        if (fx) { fx.splash(F.o.x, F.o.z, 2.2); fx.spray(F.o.x, 0, F.o.z, 14, 1.8, 0.5); fx.ring(F.o.x, F.o.z, 0.12, 1.1, 2.4, 0.6); fx.ring(F.o.x, F.o.z, 0.08, 0.38, 1.3, 0.55, 1); }
+      }
+      if (fx && F.rip) {
+        // the first wing beats strike the water: spray at both wing tips at the bottom of each stroke while low
+        const el = r.p.wing.elev, h = r.pos[1];
+        if (F.pe !== undefined && el > F.pe && F.dn && h < 0.45) for (const sd of [-1, 1]) { const wx = r.pos[0] + sy * sd * 0.38, wz = r.pos[2] - cy * sd * 0.38; fx.splash(wx, wz, 0.8, cy * 0.3, sy * 0.3); fx.ring(wx, wz, 0.03, 0.3, 1.1, 0.4); }
+        F.dn = F.pe !== undefined && el < F.pe; F.pe = el;
+        // water dripping off the feet and the tail while it climbs, little rings where the drops fall
+        F.drip = (F.drip || 0) - dt;
+        if (h < 2.6 && F.t < 2.4 * K && F.drip < 0) { F.drip = 0.07; fx.spray(r.pos[0] - cy * 0.08, h - 0.05, r.pos[2] - sy * 0.08, 1, 0.05, 0.05); if (R() < 0.35) fx.ring(r.pos[0], r.pos[2], 0.02, 0.14, 0.8, 0.3); }
+      }
       show(b, r.p, r.pos[0], r.pos[1], r.pos[2], F.o.yaw);
       k.p.set(r.pos[0], 0, r.pos[2]);
       if (F.t >= GP.duckT) {
@@ -327,8 +341,19 @@ export function createDucks(world, Q, scene) {
       const r = waterLanding(kind, GP, duckWarp(GP, tt, LW.tTouch, 1.3), ORIGIN, tt);
       let s2, y;
       if (tt < tN) { s2 = F.D * integ((q2) => lerpN(F.v0, LW.vT, sm(0, tN, q2)), tt) / F.S; y = F.y0 * (1 - sm(0, tN, tt)); }
-      else { const u = Math.min(1, (tt - tN) / LW.slide); s2 = F.D + LW.vT * LW.slide * (1 - Math.pow(1 - u, 3)) / 3; y = 0; if (!F.touch) { F.touch = 1; env.ripple(F.spot.x, F.spot.z, 0.6); if (env.splash) env.splash(F.spot, 0.7); } }
-      const x = F.x0 + Math.cos(F.yaw) * s2, z = F.z0 - Math.sin(F.yaw) * s2;
+      else { const u = Math.min(1, (tt - tN) / LW.slide); s2 = F.D + LW.vT * LW.slide * (1 - Math.pow(1 - u, 3)) / 3; y = 0; }
+      const x = F.x0 + Math.cos(F.yaw) * s2, z = F.z0 - Math.sin(F.yaw) * s2, cy = Math.cos(F.yaw), sy = -Math.sin(F.yaw), fx = env.fx;
+      if (tt >= tN && !F.touch) {
+        // touch-down: spray forward and to the sides, a ring and foam
+        F.touch = 1; env.ripple(x, z, 0.6); if (env.splash) env.splash(new V(x, 0, z), 0.7);
+        if (fx) { fx.splash(x, z, 1.8, cy * 0.7, sy * 0.7); fx.ring(x, z, 0.1, 0.9, 2.2, 0.55); fx.ring(x, z, 0.08, 0.32, 1.2, 0.5, 1); }
+      }
+      if (fx) {
+        F.sp = (F.sp || 0) - dt;
+        // braking beats just above the water flick up a few drops; the slide throws a little bow spray
+        if (tt < tN && y < 0.35 && tt > tN - 0.8 && F.sp < 0) { F.sp = 0.16; for (const sd of [-1, 1]) fx.spray(x + sy * sd * 0.35, 0, z - cy * sd * 0.35, 2, 0.8, 0.3); }
+        if (tt >= tN && tt < tN + LW.slide * 0.8 && F.sp < 0) { F.sp = 0.1; fx.splash(x + cy * 0.15, z + sy * 0.15, 0.45, cy * 0.5, sy * 0.5); fx.ring(x, z, 0.06, 0.4, 1.4, 0.35); }
+      }
       show(b, r.p, x, y, z, F.yaw);
       k.p.set(x, 0, z);
       if (tt >= tN + 2.4) { k.fly = null; k.v.set(0, 0, 0); k.yaw = F.yaw; k.act = 'swim'; k.actT = 4 + R() * 6; k.landP = new V(x + Math.cos(F.yaw) * 0.6, 0, z - Math.sin(F.yaw) * 0.6); }
@@ -559,7 +584,10 @@ export function createDucks(world, Q, scene) {
     if (rainy) { const s = shelterSpot(L.p, cam); if (s) { go(s, 'roost'); return; } }
     const ca = U.uCampA.value, ok = (r) => (!cam || Math.hypot(r.c.x - cam.x, r.c.z - cam.z) > 14) && Math.hypot(ca.x - r.c.x, ca.y - r.c.z) > 12 && Math.hypot(ca.z - r.c.x, ca.w - r.c.z) > 12 && (!avoid || avoid.every((q2) => Math.hypot(q2.x - r.c.x, q2.z - r.c.z) > 4));
     let best = null, bs = 1e9;
-    for (const r of roosts) { if (!ok(r)) continue; const sc = r.w.distanceTo(L.p) - (r.isle ? (r.bar ? 40 : 70) : 0) + R() * 25;   // the island near the grass first, its bar next if (sc < bs) { bs = sc; best = r; } }
+    for (const r of roosts) {
+      if (!ok(r)) continue; // the island near the grass first, its bar next
+      const sc = r.w.distanceTo(L.p) - (r.isle ? (r.bar ? 40 : 70) : 0) + R() * 25; if (sc < bs) { bs = sc; best = r; }
+    }
     if (best && best.w.distanceTo(L.p) < 220) {
       const w = best.w.clone(); w.kind = 'land'; w.land = best; L.landRoost = best;
       if (w.distanceTo(L.p) > 35 && !anyAshore() && !rainy) { startFlight(w); L.afterFly = w; return; }
@@ -590,7 +618,7 @@ export function createDucks(world, Q, scene) {
       if (L.st !== 'flee' && L.st !== 'fly') goRoost(cam, L.rainMode, avoid);
     }
     if (!wantNight && night) {
-      night = false; L.dayT = 400; L.shoreAcc = 60; L.shoreCd = 60 + R() * 120;
+      night = false; L.dayT = 400; L.shoreAcc = 60; L.shoreCd = 60 + R() * 120; L.needLand = false;
       // morning: off the land and back into the water, each bird in its own time
       for (const k of ducks) if (k.sh && k.sh.night) k.sh.wakeAt = 5 + R() * 40;
       if (L.st === 'sleep' || L.st === 'roost') { L.st = 'wake'; L.stT = 45 + R() * 40; }
@@ -653,6 +681,8 @@ export function createDucks(world, Q, scene) {
       moving = d > 0.8; lsp = 0.15;
       if ((L.stT < 0 || alertNow || L.rainMode) && !L.recalled) { L.recalled = true; recall(alertNow); }
       if (!anyAshore()) { L.recalled = false; L.st = 'linger'; L.stT = 30 + R() * 60; L.home.copy(L.p); L.tgt.copy(L.p); L.shoreCd = 60 + R() * 90; }
+    } else if (L.st === 'sleep') {
+      if (L.needLand && !anyAshore()) { L.needLand = false; landNight(cam, avoid); }
     } else if (L.st === 'hide') {
       // sitting out the rain among the reeds
       moving = false;
@@ -662,7 +692,7 @@ export function createDucks(world, Q, scene) {
       if (!moving) {
         if (L.st === 'roost') {
           L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.side = L.tgtSide; L.roostP.land = L.landRoost;
-          landNight(cam, avoid);
+          L.needLand = true;   // walks out once everyone is back from the day's walk
         } else if (L.st === 'shelter') { L.st = 'hide'; L.home.copy(L.p); }
         else { L.st = 'linger'; L.stT = 80 + R() * 160; L.home.copy(L.p); if (L.toBeach) { L.toBeach = false; L.shoreCd = 3 + R() * 5; } }
         L.visits.push([t, L.p.x, L.p.z]);
@@ -674,7 +704,7 @@ export function createDucks(world, Q, scene) {
       if (L.st === 'roost' && (L.roostT > (L.landRoost ? 400 : 150) || (!L.landRoost && env.night > 0.95 && L.roostT > 40 && d > 15)) && !L.napped) { L.napped = true; L.landRoost = null; const c = shoreNear(L.p, 20); if (c) go(c, 'roost'); else { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.p.clone(); } }
       if (L.prog > (L.st === 'roost' ? 20 : 40)) {
         if (L.p.distanceTo(L.progP) < 4) {
-          if (L.st === 'roost' && (d < (L.landRoost ? 14 : 8) || L.napped)) { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.land = L.landRoost; landNight(cam, avoid); }
+          if (L.st === 'roost' && (d < (L.landRoost ? 14 : 8) || L.napped)) { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.land = L.landRoost; L.needLand = true; }
           else if (L.st === 'shelter') { L.st = 'hide'; L.home.copy(L.p); }
           else { go(pickSpot(L.p, { night, cam }), L.st); L.landRoost = null; }
         }
@@ -757,6 +787,7 @@ export function createDucks(world, Q, scene) {
     for (let i = 0; i < n; i++) {
       const k = ducks[i];
       // in the air, or on the shore: own motion, not the flock's swimming
+      if (i < 6) U.uBirdW.value[i].set(0, 0, 0, 0);
       if (k.fly && k.fly.ph !== 'spread') { flyStep(k, i, dt, t, env); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
       if (k.sh && k.sh.ph !== 'go') { shoreStep(k, i, dt, t, env, fleeing || alert > 0.6); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
       // personal place in the group: a slowly wandering offset around the leader, sometimes a straggler drifts off;
@@ -917,13 +948,15 @@ export function createDucks(world, Q, scene) {
       if (i < 6) {
         fw.set(Math.cos(k.yaw), 0, -Math.sin(k.yaw));
         U.uDuck.value[i].set(k.p.x, k.p.z, fw.x * spd, fw.z * spd);
+        U.uBirdW.value[i].set(k.p.x, k.p.z, k.yaw, k.upAmt > 0.5 ? 0 : 1);
       }
     }
-    for (let i = n; i < 6; i++) U.uDuck.value[i].set(0, 0, 0, 0);
+    for (let i = n; i < 6; i++) { U.uDuck.value[i].set(0, 0, 0, 0); U.uBirdW.value[i].set(0, 0, 0, 0); }
   }
   function dispose() {
     for (const b of birds) { b.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(b.root); }
     for (const v of U.uDuck.value) v.set(0, 0, 0, 0);
+    for (let i = 0; i < 6; i++) U.uBirdW.value[i].set(0, 0, 0, 0);
   }
   return { meshes, birds, debug: { dlog, fly: (x, z) => startFlight(new V(x, 0, z)), landNight, beaches, roosts, shoreSpot, startVisit, goRoost, shelterSpot, isleNear } , update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
 }
