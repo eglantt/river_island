@@ -303,7 +303,14 @@ export function createGulls(world, Q, scene) {
     // rocking on the water, drifting slowly, a lazy stroke now and then, a short preen
     if (g.actT > g.actDur) { g.actT = 0; g.actDur = 5 + R() * 10; g.act = R() < 0.25 ? 'preen' : 'float'; g.turnT = (R() - 0.5) * 1.2; }
     g.yaw += (g.turnT || 0) * 0.15 * dt;
-    const v = 0.06, nx = g.x + Math.cos(g.yaw) * v * dt, nz = g.z - Math.sin(g.yaw) * v * dt;
+    // a swimming snake close by: the gull turns away and paddles off
+    let v = 0.06;
+    if (env.snakes) for (const pts of env.snakes) for (const q of pts) {
+      const ex = g.x - q.x, ez = g.z - q.z, ed = Math.hypot(ex, ez); if (ed > 1.4) continue;
+      const away = Math.atan2(-ez, ex); let dy = away - g.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      g.yaw += Math.sign(dy) * Math.min(Math.abs(dy), 1.2 * dt); v = Math.max(v, 0.06 + (1.4 - ed) * 0.35);
+    }
+    const nx = g.x + Math.cos(g.yaw) * v * dt, nz = g.z - Math.sin(g.yaw) * v * dt;
     if (H(nx, nz) < -0.4) { g.x = nx; g.z = nz; } else g.yaw += 1.5 * dt;
     const p = basePose('gull', 'swim'); paddleFeet(p, g.t * 0.4, 0.3);
     p.pos = [p.pos[0], p.pos[1] + GP.waterLine + 0.6 * Math.sin(g.t * 1.6 + g.ph)];

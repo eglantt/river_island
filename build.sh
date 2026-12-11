@@ -40,5 +40,14 @@ open('backpack-demo.html', 'w', encoding='utf-8').write(html)
 PY
 rm -f dist/pack.js
 ls -l backpack-demo.html
+# fish lab page: carp and roach models, a school in a simple pool
+npx esbuild src/fish-demo.js --bundle --minify --format=iife --target=es2019 --outfile=dist/fish.js --log-level=warning
+python3 - <<'PY'
+b = open('dist/fish.js', encoding='utf-8').read().replace('</script', '<\\/script')
+html = '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Остров на реке — рыбы</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}canvas{display:block}</style></head><body><script>' + b + '</script></body></html>'
+open('fish-demo.html', 'w', encoding='utf-8').write(html)
+PY
+rm -f dist/fish.js
+ls -l fish-demo.html
 python3 gen_pwa.py
 ls -l index.html

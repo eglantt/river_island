@@ -19,7 +19,7 @@ import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.56 alpha';
+const VERSION = '0.0.57 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -521,15 +521,18 @@ function frame(now) {
   // standing still for a moment or crouching lets the ducks come a little closer
   { const mv = Math.hypot(P.pos.x - duckLast.x, P.pos.z - duckLast.z); duckLast.copy(P.pos); duckStill = mv < dt * 0.25 ? duckStill + dt : 0; }
   const walkCam = S.mode === 'walk' && !freeCam ? camera.position : null;
-  if (!(window.__island && window.__island.noDucks)) gulls.update(dt, gameTime, Object.assign({}, env, { view: camera, cam: walkCam, ducks: ducks.list(), rain: W.rain, storm: W.storm, fx: wfx }));
-  if (!(window.__island && window.__island.noDucks)) ducks.update(dt, gameTime, Object.assign({}, env, { view: camera, cam: walkCam, avoid: gulls.occupied(), rain: W.rain, storm: W.storm, fx: wfx, calm: P.crouch > 0.5 || duckStill > 1.5, quack: (x, z, n, k) => audio.quack(x, z, n, k) }));
+  // birds on the water or at its edge, for the snakes to swim round (ducks ashore count too: the snake gives them room)
+  const birdSpots = () => { const o = []; if (window.__island && window.__island.noDucks) return o; for (const k of ducks.list()) if (!k.fly) o.push({ x: k.p.x, z: k.p.z, r: 0.25 }); for (const g of gulls.list()) if (g.st === 'water' || g.st === 'ground') o.push({ x: g.x, z: g.z, r: 0.3 }); return o; };
+  const snakePts = snakes.birdPts();
+  if (!(window.__island && window.__island.noDucks)) gulls.update(dt, gameTime, Object.assign({}, env, { snakes: snakePts, view: camera, cam: walkCam, ducks: ducks.list(), rain: W.rain, storm: W.storm, fx: wfx }));
+  if (!(window.__island && window.__island.noDucks)) ducks.update(dt, gameTime, Object.assign({}, env, { snakes: snakePts, view: camera, cam: walkCam, avoid: gulls.occupied(), rain: W.rain, storm: W.storm, fx: wfx, calm: P.crouch > 0.5 || duckStill > 1.5, quack: (x, z, n, k) => audio.quack(x, z, n, k) }));
   if (!(window.__island && window.__island.noDucks)) wfx.update(dt);
   // snakes notice only the walking player; the free camera and the auto flight are invisible to them
   if (showMarks && freeCam) {
     if (!snakeMarks) { snakeMarks = snakes.list().map(() => { const m = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.7, 12).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: 0xff3020, depthTest: false })); m.renderOrder = 99; scene.add(m); return m; }); }
     snakes.list().forEach((s, i) => { const m = snakeMarks[i]; m.visible = true; m.position.set(s.hd.x, Math.max(world.H(s.hd.x, s.hd.z), 0) + 1.2 + 0.15 * Math.sin(gameTime * 4), s.hd.z); m.scale.setScalar(Math.max(1, camera.position.distanceTo(m.position) / 25)); });
   } else if (snakeMarks) snakeMarks.forEach((m) => { m.visible = false; });
-  snakes.update(dt, gameTime, Object.assign({}, env, { cover: W.cover, rain: W.rain, cam: S.mode === 'walk' && !freeCam ? camera.position : null }));
+  snakes.update(dt, gameTime, Object.assign({}, env, { birds: birdSpots(), cover: W.cover, rain: W.rain, cam: S.mode === 'walk' && !freeCam ? camera.position : null }));
   camp.update(dt, gameTime, { weather: S.weather, rain: W.rain, storm: W.storm, night: env.night });
   U.uCampOn.value = S.camp ? 1 : 0;
   if (audio.on) {

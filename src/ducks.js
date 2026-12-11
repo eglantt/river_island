@@ -513,6 +513,7 @@ export function createDucks(world, Q, scene) {
   function shoreStep(k, i, dt, t, env, alarm) {
     const S = k.sh, b = birds[i], kind = b.kind;
     S.t += dt;
+    if (!alarm && env.snakes && (S.ph === 'stay' || S.ph === 'move') && env.snakes.some((pts) => pts.some((q) => Math.hypot(q.x - k.p.x, q.z - k.p.z) < 0.8))) { S.prev = cap(b); S.ph = 'turn'; S.t = 0; S.fast = 0; }
     if (alarm && S.ph !== 'back' && S.ph !== 'turn') { if (dlog.length < 50) dlog.push('alarm ' + leader.st + ' ' + leader.alert.toFixed(2)); S.prev = cap(b); S.ph = 'turn'; S.t = 0; S.fast = 1; }
     if (S.ph === 'out' || S.ph === 'back' || S.ph === 'move') {
       // walking: out of the water (floating -> wading -> walking), back into it, or a few steps on land
@@ -857,13 +858,23 @@ export function createDucks(world, Q, scene) {
       des.addScaledVector(leader.v, dist < 1.5 ? 0.6 : 0.2);
       // a duck the player has walked right up to shies away at once, without waiting for the flock
       if (env.cam) { const ex = k.p.x - env.cam.x, ez = k.p.z - env.cam.z, ed = Math.hypot(ex, ez); if (ed < 4.5 && ed > 1e-3) { const f = (4.5 - ed) / 4.5 * 1.4; des.x += ex / ed * f; des.z += ez / ed * f; } }
+      // a snake swimming at the surface: the duck moves off to the side (no takeoff: it is not a danger, just a nuisance);
+      // one heading straight at it makes it paddle off quickly, with a quack now and then
+      if (env.snakes) for (const pts of env.snakes) for (const q of pts) {
+        const ex = k.p.x - q.x, ez = k.p.z - q.z, ed = Math.hypot(ex, ez); if (ed > 1.2 || ed < 1e-3) continue;
+        let f = (1.2 - ed) / 1.2 * 1.3;
+        if (q.head) { const hx = Math.cos(q.th), hz = Math.sin(q.th); if ((-ex * hx - ez * hz) / ed < -0.7 && ed < 0.9) { f *= 1.8; k.snakeQ = (k.snakeQ || 0) - dt; if (k.snakeQ <= 0 && env.quack) { k.snakeQ = 20; if (R() < 0.5) env.quack(k.p.x, k.p.z, 2, 0.7); } } }
+        // sideways off the snake's way rather than straight ahead of it
+        des.x += ex / ed * f; des.z += ez / ed * f; k.snakeNear = 1.5;
+      }
       const sep = rest ? 0.38 : 0.55;
       for (let j = 0; j < n; j++) {
         if (j === i) continue; const o = ducks[j], dx = k.p.x - o.p.x, dz = k.p.z - o.p.z, dd = Math.hypot(dx, dz);
         if (dd < sep && dd > 1e-4) { const f = (sep - dd) / sep * 0.5; des.x += dx / dd * f; des.z += dz / dd * f; }
       }
       // accelerate toward the desired velocity (hard paddling when fleeing)
-      const acc = (fleeing || (env.cam && Math.hypot(k.p.x - env.cam.x, k.p.z - env.cam.z) < 4.5) ? 1.4 : 0.35) * dt; tv.set(des.x - k.v.x, 0, des.z - k.v.z); const al = tv.length(); if (al > acc) tv.multiplyScalar(acc / al);
+      if (k.snakeNear > 0) k.snakeNear -= dt;
+      const acc = (fleeing || k.snakeNear > 0 || (env.cam && Math.hypot(k.p.x - env.cam.x, k.p.z - env.cam.z) < 4.5) ? 1.4 : 0.35) * dt; tv.set(des.x - k.v.x, 0, des.z - k.v.z); const al = tv.length(); if (al > acc) tv.multiplyScalar(acc / al);
       k.v.add(tv);
       const spd = k.v.length();
       // strokes: speed pulses slightly with each paddle
@@ -871,7 +882,11 @@ export function createDucks(world, Q, scene) {
       const pulse = 1 + 0.12 * Math.sin(k.stroke) * Math.min(1, spd / 0.15);
       const nx = k.p.x + k.v.x * pulse * dt, nz = k.p.z + k.v.z * pulse * dt;
       const hn = H(nx, nz), h0 = H(k.p.x, k.p.z);
-      if (hn < -0.08 || hn < h0 - 1e-4) { k.p.x = nx; k.p.z = nz; }
+      // never paddle into a snake: a step that brings the duck within 0.4 m of one (and closer) is not taken
+      const snk = (x, z) => { let m = 9; if (env.snakes) for (const pts of env.snakes) for (const q of pts) m = Math.min(m, Math.hypot(q.x - x, q.z - z)); return m; };
+      const sBlock = env.snakes && env.snakes.length && snk(nx, nz) < 0.4 && snk(nx, nz) < snk(k.p.x, k.p.z);
+      if (sBlock) k.v.multiplyScalar(0.6);
+      else if (hn < -0.08 || hn < h0 - 1e-4) { k.p.x = nx; k.p.z = nz; }
       else { // slide along the shore: the nearest turn of the heading that is open water
         let moved = false;
         for (const da of [0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.3, -2.3]) {

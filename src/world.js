@@ -780,10 +780,24 @@ export function buildWorld(seed, Q) {
         const a2 = pr(x, z), l = lat(x, z); if (Math.sign(a2) !== Math.sign(oa) || Math.abs(a2) > L * 0.6 || Math.sign(l) === Math.sign(ol)) continue;
         const sc = Math.abs(l) + Math.min(...ds) * 0.2 - Math.abs(Math.abs(a2) - L * 0.35) * 0.3; if (sc > bs) { bs = sc; dead = [x, z]; }
       }
+      // the standard island: the places marked by hand on the map (11.12); the oak stays where the rule puts it
+      let moved = null;
+      if (seed === 20261124) { bir = [-4.3, zc0 - 5.5]; wil = [-11.5, zc0 + 5]; dead = [0.5, zc0 - 13]; }
+      // the willow stands on grass, never on the sand or the bar: if its point is too close to the sand, the nearest
+      // point inside the island (searched out to 1 m, then 2 m) with grass all around it 1.5 m out
+      if (wil) {
+        const grassy = (x, z) => H(x, z) > 0.5 && islandE(x, z) < 0.9 && !(tbFrame(x, z)[0] > 0.15 && tbQ(x, z) < 2.8) &&
+          [0, 1, 2, 3, 4, 5, 6, 7].every((k) => { const a = k * Math.PI / 4; return H(x + Math.cos(a) * 1.5, z + Math.sin(a) * 1.5) > 0.38; });
+        if (!grassy(wil[0], wil[1])) {
+          let bw = null;
+          for (const rm of [1, 2]) { for (let dx = -rm; dx <= rm; dx += 0.25) for (let dz = -rm; dz <= rm; dz += 0.25) { const d = Math.hypot(dx, dz); if (d > rm || !grassy(wil[0] + dx, wil[1] + dz)) continue; if (!bw || d < bw[2]) bw = [wil[0] + dx, wil[1] + dz, d]; } if (bw) break; }
+          if (bw) { moved = { from: wil.slice(), d: bw[2] }; wil = [bw[0], bw[1]]; }
+        }
+      }
       tree(oak[0], oak[1], 'oak'); tree(bir[0], bir[1], 'birch');
-      if (wil) { const ox = wil[0] - mx, oz = wil[1] - mzz, ol2 = Math.hypot(ox, oz) || 1; tree(wil[0], wil[1], 'willow', new V3(ox / ol2 * 0.3, 1, oz / ol2 * 0.3)); }
+      if (wil) tree(wil[0], wil[1], 'willow', new V3(0, 1, 0)); // upright: no lean out over the water
       if (dead) tree(dead[0], dead[1], 'dead');
-      islandTrees = { oak, bir, wil, dead };
+      islandTrees = { oak, bir, wil, dead, moved };
     }
     // wind demo only: two poplars on the meadow of the far bank (there are no poplars in the game)
     if (Q.wind2) for (const [xx, dd] of [[14, 5], [19.5, 6.5]]) { const sd = -cliffSide, zz = mz(xx) + sd * (hwAt(xx) + dd); tree(xx, zz, 'poplar'); demoPts.push([xx, zz, 'poplar']); }
@@ -904,15 +918,17 @@ export function buildWorld(seed, Q) {
       const Rc = stream(4242), FD = 4.0, FO = 1.2 * (Rc() < 0.5 ? -1 : 1);
       const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
       const trs = trunks.filter((q) => q[4]), sp0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
-      const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.8 ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot(q[0] - fx, q[1] - fz) - (q[4] * 0.45 + 1.5))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
+      // grass all around a point r out (not the sand, not the water's edge)
+      const grassRing = (x, z, r, hMin) => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((k) => { const a = k * Math.PI / 6; return H(x + Math.cos(a) * r, z + Math.sin(a) * r) > hMin; });
+      const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.6 || H(fx, fz) < 0.5 || !grassRing(fx, fz, 2.5, 0.42) ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot(q[0] - fx, q[1] - fz) - (q[4] * 0.45 + 1.5))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
       const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), sc = fireRoom(fx, fz, bx, bz); if (sc > fs) { fs = sc; fa = a; } } return [fa, fs]; };
       let best = null;
       for (let pass = 0; pass < 3 && !best; pass++) {
         const tMar = [3.4, 2.8, 2.2][pass], fMin = [0.5, 0, -0.8][pass];
         for (let t = 0; t < 900; t++) {
           const x = (Rc() * 2 - 1) * irx * 0.9, z = zc0 + (Rc() * 2 - 1) * irz * 0.9;
-          if (islandE(x, z) > 0.62) continue;
-          const h = H(x, z); if (h < 0.5) continue;
+          if (islandE(x, z) > 0.5) continue;
+          const h = H(x, z); if (h < 0.5 || !grassRing(x, z, 3, 0.45)) continue;
           let flat = 0; for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [1.5, 1.5], [-1.5, -1.5]]) flat += Math.abs(H(x + dx, z + dz) - h);
           if (flat > 1.05) continue;
           const dT = Math.min(1e9, ...trunks.map(([tx, tz, r]) => Math.hypot(tx - x, tz - z) - r));

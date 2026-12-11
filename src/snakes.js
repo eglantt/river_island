@@ -376,9 +376,10 @@ export function createSnakes(world, Q, scene) {
         dv.t += dt;
         if (wantHide || !inWater) dv.ph = 'up';
         const stepH = s.spd * dt * 0.55; // depth changes only together with forward travel (≤ ~30°)
-        if (dv.ph === 'down') { s.hdY = Math.max(dv.target, floorY, s.hdY - stepH); if (s.hdY <= Math.max(dv.target, floorY) + 0.005) { dv.ph = dv.bottom ? 'bottom' : 'under'; dv.t = 0; dv.dur = dv.bottom ? 5 + R() * 5 : 3 + R() * 6; } }
-        else if (dv.ph === 'bottom' || dv.ph === 'under') { s.hdY = Math.max(s.hdY, floorY); if (dv.t > dv.dur && (dv.ph === 'under' || true)) { dv.ph = 'up'; } }
+        if (dv.ph === 'down') { s.hdY = Math.max(dv.target, floorY, s.hdY - stepH); if (s.hdY <= Math.max(dv.target, floorY) + 0.005) { dv.ph = dv.bottom ? 'bottom' : 'under'; dv.t = 0; dv.dur = dv.bottom ? 5 + R() * 5 : dv.under ? 1.5 : 3 + R() * 6; } }
+        else if (dv.ph === 'bottom' || dv.ph === 'under') { s.hdY = Math.max(s.hdY, floorY); if (dv.t > dv.dur && !(dv.under && env.birds && env.birds.some((bd) => Math.hypot(bd.x - s.hd.x, bd.z - s.hd.z) < (bd.r || 0.25) + 0.9) && dv.t < 20)) { dv.ph = 'up'; } } // under a bird: up only once past it
         else if (dv.ph === 'up') { s.hdY = Math.min(0, s.hdY + stepH); if (s.hdY >= 0) { s.hdY = 0; s.dv = null; env.ripple(s.hd.x, s.hd.z, 0.1); } }
+        if (s.birdSlow && !s.dv) want *= 0.3; // a bird right ahead and too shallow to go under: it slows while turning away
         if (s.dv) { if (s.dv.ph === 'bottom') want = 0; else if (s.dv.ph === 'under') want *= 0.8; else want = Math.max(0.18, want * 0.85); }
       }
       // slow phases instead of stopping: speed eases down to ~4 % (still writhing, carried by the current), then back up
@@ -415,6 +416,19 @@ export function createSnakes(world, Q, scene) {
           // steer the axis toward the goal, around trunks and rocks
           let dTh = 0;
           if (s.goal) dTh = Math.atan2(Math.sin(Math.atan2(s.goal.z - s.ax.z, s.goal.x - s.ax.x) - s.axTh), Math.cos(Math.atan2(s.goal.z - s.ax.z, s.goal.x - s.ax.x) - s.axTh));
+          // birds on the water (or at the edge): a wide berth, 0.7 m plus the bird; if one is right ahead and there is no
+          // way round it, the snake goes under (a dive, when the water is deep enough)
+          let boxed = 0;
+          if (s.wet > 0.5 && env.birds) for (const bd of env.birds) {
+            const dx = bd.x - s.hd.x, dz = bd.z - s.hd.z, dd = Math.hypot(dx, dz), orr = (bd.r || 0.25) + 0.7;
+            if (dd > orr + 0.8) continue;
+            const fa = Math.atan2(dz, dx), rel = Math.atan2(Math.sin(fa - s.axTh), Math.cos(fa - s.axTh));
+            if (Math.abs(rel) < 1.4) { dTh += (rel > 0 ? -1 : 1) * 2.2 * Math.min(1.5, 1 - (dd - orr) / 0.8); if (dd < orr && Math.abs(rel) < 0.6) boxed++; }
+          }
+          // a goal right by a bird is moved out of its way (the snake never swims onto a duck)
+          if (s.goal && env.birds) for (const bd of env.birds) { const gx = s.goal.x - bd.x, gz = s.goal.z - bd.z, gd = Math.hypot(gx, gz), rr = (bd.r || 0.25) + 1.0; if (gd < rr) { const a = gd > 1e-3 ? Math.atan2(gz, gx) : Math.atan2(s.hd.z - bd.z, s.hd.x - bd.x); s.goal.x = bd.x + Math.cos(a) * rr; s.goal.z = bd.z + Math.sin(a) * rr; } }
+          s.birdSlow = boxed ? 1 : 0;
+          if (boxed && !s.dv && -Hg(s.hd.x, s.hd.z) > 0.45 && (s.sinceDive > 8)) { const dH = -Hg(s.hd.x, s.hd.z); s.dv = { ph: 'down', target: -Math.min(0.32, dH - 0.08), t: 0, bottom: false, under: 1 }; env.ripple(s.hd.x, s.hd.z, 0.1); s.sinceDive = 0; }
           for (const [ox, oz, orr] of obst) {
             if (s.shel && s.state === 'hide' && Math.hypot(ox - s.shel.x, oz - s.shel.z) < 0.8) continue; // its own shelter: go to it
             const dx = ox - s.hd.x, dz = oz - s.hd.z, dd = Math.hypot(dx, dz);
@@ -565,5 +579,17 @@ export function createSnakes(world, Q, scene) {
     }
   }
   function dispose() { for (const s of snakes) { for (const o of [s.body, s.head]) { scene.remove(o); o.geometry.dispose(); o.material.dispose(); } s.tongue.geometry.dispose(); } for (const b of snkB) b.set(0, 0, 0, 0); }
-  return { update, dispose, list: () => snakes };
+  // points along each snake that is at the surface (head first, then every ~12 cm of the body): the birds keep clear;
+  // a snake under water (diving) or hidden is not there for them
+  function birdPts() {
+    const o = [];
+    for (const s of snakes) {
+      if (s.state === 'hidden' || (s.hdY || 0) < -0.12) continue;
+      const pts = [{ x: s.hd.x, z: s.hd.z, head: 1, th: s.axTh, wet: s.wet || 0 }];
+      for (let q = 20; q < s.trail.length && q * 0.006 < s.L; q += 20) pts.push({ x: s.trail[q].x, z: s.trail[q].z, head: 0, wet: s.wet || 0 });
+      o.push(pts);
+    }
+    return o;
+  }
+  return { update, dispose, list: () => snakes, birdPts };
 }
