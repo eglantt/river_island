@@ -16,6 +16,9 @@ export const U = {
   uDuck: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   // swimming birds for the clearer water over their feet: x, z, heading, size (0: none); 0-5 ducks, 6-8 gulls
   uBirdW: { value: Array.from({ length: 9 }, () => new THREE.Vector4(0, 0, 0, 0)) },
+  // (11.12) depth of the fish under the surface, seen from the camera (a quarter-size screen map: r = 1 - depth/4,
+  // 0 where there is no fish): the water is as clear over a fish as over a bed at that depth. uFishPx: 1 / map size
+  tFishD: { value: (() => { const t = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); t.needsUpdate = true; return t; })() }, uFishPx: { value: new THREE.Vector2(1, 1) },
   uSnk: { value: Array.from({ length: 72 }, () => new THREE.Vector4(0, 0, -100, 0)) }, uSnB: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   uRip: { value: [new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0)] },
   uCam: { value: new THREE.Vector3() }, uMist: { value: 0 }, uFogCol: { value: new THREE.Color() },
@@ -458,7 +461,7 @@ export function skyMaterial() {
 // ---------- water ----------
 export function waterMaterial() {
   const m = new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]), transparent: true, depthWrite: false, fog: true, // (11.12) no depth: the fish under it are drawn after it, tinted by the water
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]), transparent: true, fog: true,
     vertexShader: /* glsl */`
       #include <fog_pars_vertex>
       varying vec3 vWp;
@@ -469,7 +472,7 @@ export function waterMaterial() {
       #include <fog_pars_fragment>
       uniform sampler2D tNoise, tWaterN, tDepth, tHzn; uniform vec2 uCloudOff, uWindDir; uniform float uCover, uDark, uSunVis, uTime, uRain, uWind, uMoonVis, uFlash, uNight, uSunOcc, uMoonOcc;
       uniform vec3 uSunDir, uMoonDir, uZen, uHor, uGlow, uSunCol, uCloudLit, uCloudDark, uAmb, uCam, uSkyFog, uMtnK; uniform float uFogSky; uniform vec4 uLee; uniform vec3 uLeeS;
-      uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
+      uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform sampler2D tFishD; uniform vec2 uFishPx; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
       varying vec3 vWp;
       ${CLOUD}${SKYFN}
       float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -567,6 +570,15 @@ export function waterMaterial() {
         vec2 duv = (vWp.xz - uDepthBox.xy) / uDepthBox.zw;
         float depth = 1.8;
         if (duv.x > 0.0 && duv.x < 1.0 && duv.y > 0.0 && duv.y < 1.0) depth = texture2D(tDepth, duv).r * 4.0;
+        // the water between the surface and what lies first under it: the bed or a fish (the clearness and the colour of
+        // the water body follow this thickness; the foam at the edge still follows the bed)
+        float th;
+        { // four taps a quarter-map texel apart, averaged: soft edges round a fish instead of quarter-size steps
+          vec2 fc = gl_FragCoord.xy * uFishPx, o = uFishPx * 1.5;
+          float f0 = (1.0 - texture2D(tFishD, fc + vec2(-o.x, -o.y)).r) * 4.0, f1 = (1.0 - texture2D(tFishD, fc + vec2(o.x, -o.y)).r) * 4.0;
+          float f2 = (1.0 - texture2D(tFishD, fc + vec2(-o.x, o.y)).r) * 4.0, f3 = (1.0 - texture2D(tFishD, fc + vec2(o.x, o.y)).r) * 4.0;
+          th = 0.25 * (min(depth, f0) + min(depth, f1) + min(depth, f2) + min(depth, f3));
+        }
         // reflection
         vec3 R = reflect(-V, N); R.y = abs(R.y);
         vec3 refl = skyBase(R);
@@ -608,7 +620,7 @@ export function waterMaterial() {
         float fres = 0.04 + 0.96*pow(1.0 - max(dot(N, V), 0.0), 4.0);
         fres = mix(fres, 0.85, flt*0.4);
         vec3 deepC = vec3(0.02, 0.075, 0.07), shallowC = vec3(0.07, 0.2, 0.15);
-        vec3 body = mix(shallowC, deepC, smoothstep(0.2, 2.6, depth)) * (uAmb*1.2 + uSunCol*uSunVis*uSunOcc*0.35);
+        vec3 body = mix(shallowC, deepC, smoothstep(0.2, 2.6, th)) * (uAmb*1.2 + uSunCol*uSunVis*uSunOcc*0.35);
         vec3 col = mix(body, refl, fres);
         // sun / moon glints
         float sg = pow(max(dot(R, uSunDir), 0.0), 380.0) * 22.0 + pow(max(dot(R, uSunDir), 0.0), 40.0) * 0.4;
@@ -619,8 +631,8 @@ export function waterMaterial() {
         float foam = (1.0 - smoothstep(0.0, 0.07, depth + (fn - 0.5)*0.06 + 0.03*sin(uTime*0.9 + fn*5.0))) * (0.5 + 0.5*fn);
         col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.22);
         col += vec3(0.75, 0.8, 1.0) * uFlash * 0.5;
-        float clearW = 1.0 - smoothstep(0.35, 1.7, depth); // ~5 m strip along the shore
-        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
+        float clearW = 1.0 - smoothstep(0.35, 1.7, th); // ~5 m strip along the shore (and over a fish near the surface)
+        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, th)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the

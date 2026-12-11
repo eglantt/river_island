@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { fishMesh, FISH_KINDS } from './fishmodel.js';
+import { fishMesh, fishMaterial, FISH_KINDS } from './fishmodel.js';
 import { U } from './shaders.js';
 
 // Fish in the river (11.12): a school of 8 carp round the island and 3 roach.
@@ -15,33 +15,25 @@ const lerp = (a, b, t) => a + (b - a) * t;
 export function createFish(world, Q, scene) {
   const H = world.H, R = Math.random, depthAt = (x, z) => -H(x, z);
   const group = new THREE.Group(); scene.add(group);
-  // fade with depth into the colour of the water body (lit like the water)
-  const fog = { value: new THREE.Color() };
-  const patch = (m) => {
+  // under the water like everything else: the water over a fish is as clear as over a bed at that depth (the water
+  // reads a quarter-size map of the fish depths, drawn each frame by depthPass)
+  const depthMat = (kind) => fishMaterial(kind, () => {
+    const m = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, fog: false });
     m.onBeforeCompile = (sh) => {
-      sh.uniforms.uFishFog = fog;
-      sh.vertexShader = 'varying vec3 vFishW;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFishW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;');
-      // drawn over the water surface: tinted by the water above it and faded with depth; at a grazing look the surface
-      // reflects most of the light, so the fish shows less (as through real water)
-      sh.fragmentShader = 'varying vec3 vFishW; uniform vec3 uFishFog;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>',
-        `  { float dep = -vFishW.y;
-      if (dep > 0.0) {
-        float k = smoothstep(0.05, 1.2, dep), cv = abs(normalize(cameraPosition - vFishW).y), fres = cameraPosition.y < 0.0 ? 0.0 : 0.04 + 0.96 * pow(1.0 - cv, 4.0);  // (seen from under water: no surface in between)
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFishFog, 0.25 + 0.5 * k);
-        gl_FragColor.a *= (1.0 - k) * (1.0 - fres) * 0.92;
-      } }
-#include <tonemapping_fragment>`);
+      sh.vertexShader = 'varying float vFishY;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFishY = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).y;');
+      sh.fragmentShader = 'varying float vFishY;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', '  gl_FragColor = vec4(vFishY < 0.0 ? 1.0 - min(-vFishY, 4.0) * 0.25 : 0.0, 0.0, 0.0, 1.0);');
     };
-    m.customProgramCacheKey = () => 'fishfog'; m.transparent = true;  // a deep fish fades out into what lies behind it (the bed), not into a dark blot
+    m.customProgramCacheKey = () => 'fishdepth';
     return m;
-  };
-  const NC = 8, NR = 3, LC = 0.5, LR = 0.25;
+  });
+  const NC = 8, NR = 4, LC = 0.5, LR = 0.25;   // roach: 3 living by the island + 1 that leaps near the player
   // the carp's upper outline (back and dorsal fin) as (u back from the snout, height above it), in body lengths: how
   // high the back stands over the mouth when the fish tilts its head up by p — the back must stay under the surface
   const CK = FISH_KINDS.carp, topPts = CK.prof.filter((r) => r[0] < 0.75).map((r) => [r[0], r[2] + r[1]]).concat(CK.trace ? CK.trace.dorsal.filter((q) => q[0] < 0.75) : []);
   const crest = (p) => { let m = 0; for (const [u, y] of topPts) m = Math.max(m, -u * Math.sin(p) + y * Math.cos(p)); return m; };
-  const carpM = fishMesh('carp', NC, patch), roachM = fishMesh('roach', NR, patch);
-  carpM.renderOrder = 3; roachM.renderOrder = 3;  // after the water surface (2), which does not write depth
+  const carpM = fishMesh('carp', NC), roachM = fishMesh('roach', NR);
+  carpM.layers.enable(1); roachM.layers.enable(1);
+  const mats = { carp: [carpM.material, depthMat('carp')], roach: [roachM.material, depthMat('roach')] };
   group.add(carpM, roachM);
 
   // ---- places in the water round the island ----
@@ -200,12 +192,12 @@ export function createFish(world, Q, scene) {
   }
 
   // ---- roach ----
-  const roach = Array.from({ length: NR }, () => {
+  const roach = Array.from({ length: NR }, (_, ri) => {
     const q = roachPts.length ? roachPts[Math.floor(R() * roachPts.length)] : feedPts[0];
-    return { p: new V(q[0], -0.4, q[1]), yaw: R() * 6.28, hdS: 0, pitch: 0, v: 0.2, vy: 0, turn: 0, ph: R() * 6, amp: 0.05, len: LR * (0.88 + R() * 0.24), fqK: 0.9 + R() * 0.2, wp: null, wob: R() * 100, jump: null, bend: 0 };
+    return { p: new V(q[0], -0.4, q[1]), yaw: R() * 6.28, hdS: 0, pitch: 0, v: 0.2, vy: 0, turn: 0, ph: R() * 6, amp: 0.05, len: LR * (0.88 + R() * 0.24), fqK: 0.9 + R() * 0.2, wp: null, wob: R() * 100, jump: null, bend: 0, visitor: ri === NR - 1, hidden: ri === NR - 1 };
   });
   roach.forEach((f) => { f.hdS = f.yaw; f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20); });
-  let jumpT = 15 + R() * 30;
+  let jumpT = 8 + R() * 10;
   const G9 = 9.8;
   function roachStep(f, dt, t, env) {
     const L = f.len, J = f.jump;
@@ -241,10 +233,11 @@ export function createFish(world, Q, scene) {
         f.pitch += (Math.max(-0.6, (yT - f.p.y)) * 0.8 - f.pitch) * Math.min(1, dt * 3);
         f.p.x += Math.cos(f.yaw) * f.v * dt; f.p.z -= Math.sin(f.yaw) * f.v * dt;
         f.amp += (0.06 - f.amp) * Math.min(1, dt); f.ph += dt * (0.8 + f.v * 3) * f.fqK * 6.2832; f.bend *= 1 - Math.min(1, dt * 3);
-        if (J.t > 2.5) { f.jump = null; f.hdS = f.yaw; f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20); }
+        if (J.t > 2.5) { f.jump = null; f.hdS = f.yaw; if (f.visitor) f.hidden = true; else f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20); }
       }
       return;
     }
+    if (f.hidden) return;
     // wandering alone between shallow places, smooth turns
     const dx = f.wp.x - f.p.x, dz = f.wp.z - f.p.z, d = Math.hypot(dx, dz);
     if (d < 1.2) f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20);
@@ -267,7 +260,7 @@ export function createFish(world, Q, scene) {
   function write(mesh, list, L0, slot0, view) {
     const wa = mesh.geometry.attributes.iWave;
     list.forEach((f, i) => {
-      e.set(0, f.yaw, f.pitch); q.setFromEuler(e); sc.setScalar(f.len / L0);
+      e.set(0, f.yaw, f.pitch); q.setFromEuler(e); sc.setScalar(f.hidden ? 0 : f.len / L0);
       m4.compose(f.p, q, sc); mesh.setMatrixAt(i, m4);
       wa.setXYZW(i, f.ph, f.amp, f.bend, 0);
     });
@@ -287,21 +280,59 @@ export function createFish(world, Q, scene) {
     if (!(env.night > 0.6) && !((env.storm || 0) > 0.5)) {
       jumpT -= dt;
       if (jumpT <= 0) {
-        jumpT = 20 + R() * 40;
-        const f = roach.filter((r) => !r.jump && depthAt(r.p.x, r.p.z) > 0.6 && depthAt(r.p.x + Math.cos(r.yaw) * 1.5, r.p.z - Math.sin(r.yaw) * 1.5) > 0.6)[0];
-        if (f) f.jump = { ph: 'run', t: 0, h: 0.3 + R() * 0.3 };
+        jumpT = 10 + R() * 20;
+        // roach live all along the river: the leap is near the player, mostly where they look (8-30 m, ±60°); one of
+        // the island's roach if it is there, otherwise a roach comes up from below at a fitting place
+        const view = env.view;
+        if (view) {
+          const vp = view.position, dir = new V(); view.getWorldDirection(dir); const vyaw = Math.atan2(dir.z, dir.x);
+          const okSpot = (x, z, yaw) => depthAt(x, z) > 0.6 && depthAt(x + Math.cos(yaw) * 2, z - Math.sin(yaw) * 2) > 0.6 && depthAt(x - Math.cos(yaw) * 1.5, z + Math.sin(yaw) * 1.5) > 0.6;
+          const inView = (x, z) => { const d = Math.hypot(x - vp.x, z - vp.z); return d > 8 && d < 30 && Math.abs(wrap(Math.atan2(z - vp.z, x - vp.x) - vyaw)) < 1.05; };
+          let f = roach.find((r) => !r.visitor && !r.jump && inView(r.p.x, r.p.z) && okSpot(r.p.x, r.p.z, r.yaw));
+          if (!f) {
+            const vis = roach[NR - 1];
+            if (!vis.jump) for (let k = 0; k < 40; k++) {
+              const a = vyaw + (R() - 0.5) * 2.1, d = 8 + R() * 22, x = vp.x + Math.cos(a) * d, z = vp.z + Math.sin(a) * d, yaw = R() * 6.283;
+              if (!okSpot(x, z, yaw)) continue;
+              // it starts unseen a little back and down, then runs up to the surface
+              vis.p.set(x - Math.cos(yaw) * 1.0, -0.65, z + Math.sin(yaw) * 1.0); vis.yaw = yaw; vis.hdS = yaw; vis.pitch = 0; vis.v = 0.3; vis.hidden = false; f = vis; break;
+            }
+          }
+          if (f) f.jump = { ph: 'run', t: 0, h: 0.3 + R() * 0.3 };
+        }
       }
     }
     for (const f of roach) roachStep(f, dt, t, env);
-    // the colour of the water body the fish fade into (as lit as the water)
-    const a = U.uAmb.value, s = U.uSunCol.value, sv = U.uSunVis.value * (U.uSunOcc ? U.uSunOcc.value : 1);
-    fog.value.setRGB(0.035 * (a.r * 1.2 + s.r * sv * 0.35), 0.11 * (a.g * 1.2 + s.g * sv * 0.35), 0.095 * (a.b * 1.2 + s.b * sv * 0.35));
     const view = env.view ? env.view.position : null;
     write(carpM, carp, LC, 0, view); write(roachM, roach, LR, NC, view);
   }
+  // the fish depth map: the fish alone (layer 1), drawn with their depth under the surface, at a quarter of the screen size
+  let rt = null; const bs = new THREE.Vector2(), cc = new THREE.Color(), defT = U.tFishD.value;
+  function depthPass(renderer, camera) {
+    renderer.getDrawingBufferSize(bs);
+    const w = Math.max(1, Math.round(bs.x / 2)), h = Math.max(1, Math.round(bs.y / 2));   // half size: fish only, cheap; smooth edges
+    if (!rt || rt.width !== w || rt.height !== h) {
+      if (rt) rt.dispose();
+      rt = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true });
+      U.tFishD.value = rt.texture;
+    }
+    U.uFishPx.value.set(1 / bs.x, 1 / bs.y);
+    const prevRT = renderer.getRenderTarget(), prevMask = camera.layers.mask, prevBg = scene.background, prevSh = renderer.shadowMap.autoUpdate, prevA = renderer.getClearAlpha();
+    renderer.getClearColor(cc);
+    carpM.material = mats.carp[1]; roachM.material = mats.roach[1];
+    camera.layers.set(1); scene.background = null; renderer.shadowMap.autoUpdate = false;
+    renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(prevRT); renderer.setClearColor(cc, prevA);
+    camera.layers.mask = prevMask; scene.background = prevBg; renderer.shadowMap.autoUpdate = prevSh;
+    carpM.material = mats.carp[0]; roachM.material = mats.roach[0];
+  }
   function dispose() {
+    if (rt) { rt.dispose(); rt = null; }
+    U.tFishD.value = defT;
+    mats.carp[1].dispose(); mats.roach[1].dispose();
     for (const m of [carpM, roachM]) { m.geometry.dispose(); m.material.dispose(); }
     scene.remove(group);
   }
-  return { update, dispose, carp, roach, G, meshes: { carp: carpM, roach: roachM }, debug: { deepPts, feedPts, reedPts, roachPts, crest } };
+  return { update, dispose, depthPass, carp, roach, G, meshes: { carp: carpM, roach: roachM }, debug: { deepPts, feedPts, reedPts, roachPts, crest } };
 }

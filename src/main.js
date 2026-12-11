@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.59 alpha';
+const VERSION = '0.0.60 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -579,6 +579,7 @@ function frame(now) {
       buzz: nd.p ? clamp(1 - nd.d / 2.8, 0, 1) : 0, buzzPan: pan });
   }
   autoQuality(dt);
+  if (fish) fish.depthPass(renderer, camera);   // the fish depths for the water (before the frame)
   if (composer && Q.bloom) composer.render(); else renderer.render(scene, camera);
   if (snapReq) { snapReq = false; doSnap(); }
   // HUD
