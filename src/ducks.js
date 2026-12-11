@@ -266,11 +266,29 @@ export function createDucks(world, Q, scene) {
   }
   // up from the shore: every duck on land takes off where it stands, away from the player (a heading clear of trees),
   // the ones on the water as in any flight; they come down on the water somewhere else
+  // (11.12) the flock bolts: a loud alarm series at once, then 2-3 more while it runs, swims or flies off, called by
+  // different birds from where they are (k 1.4: louder, carries further)
+  function startPanic(x, z, env) {
+    const L = leader; if (L.panic || (L.panicEnd !== undefined && L.panicClock - L.panicEnd < 12)) return;   // not again and again while chased
+    L.panic = { t: 0, next: 1.5 + R() * 1.5, left: 2 + (R() < 0.5 ? 1 : 0) };
+    if (env.quack) env.quack(x, z, 5 + Math.floor(R() * 3), 1.4);
+  }
+  function panicStep(dt, env) {
+    leader.panicClock = (leader.panicClock || 0) + dt;
+    const P = leader.panic; if (!P) return;
+    P.t += dt;
+    if (P.left > 0 && P.t >= P.next) {
+      P.left--; P.next = P.t + 1.5 + R() * 1.5;
+      const k = ducks[Math.floor(R() * n)];
+      if (env.quack) env.quack(k.p.x, k.p.z, 3 + Math.floor(R() * 3), 1.4);
+    }
+    if (P.left <= 0 && P.t > P.next) { leader.panic = null; leader.panicEnd = leader.panicClock; }
+  }
   function flushFromLand(cam, env) {
     const L = leader;
     const f = pickSpot(L.p, { cam, away: new V(L.p.x - cam.x, 0, L.p.z - cam.z) });
     if (!f) return;
-    startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z);
+    startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z); startPanic(L.p.x, L.p.z, env);
     let delay = 0;
     for (const k of ducks) {
       if (!k.sh || k.sh.ph === 'go') { k.sh = null; continue; }
@@ -734,12 +752,12 @@ export function createDucks(world, Q, scene) {
     // the player right next to the flock by day: up into the air, off to another place
     if (cam && dmin < 2.6 && !night && L.st !== 'fly' && !anyAshore()) {
       const f = pickSpot(L.p, { cam, away: tv.set(L.p.x - cam.x, 0, L.p.z - cam.z).clone() });
-      if (f && f.distanceTo(L.p) > 20) { startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z); if (env.quack) env.quack(L.p.x, L.p.z, 4 + Math.floor(R() * 4), 1); }
+      if (f && f.distanceTo(L.p) > 20) { startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z); startPanic(L.p.x, L.p.z, env); }
     }
     if (cam && dmin < fleeR && L.st !== 'flee' && L.st !== 'fly') {
       const f = fleeSpot(L.p, cam); if (f) {
         go(f, 'flee'); L.stT = 15; L.wary = 20 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z);
-        if (R() < 0.65 && env.quack) env.quack(L.p.x, L.p.z, 3 + Math.floor(R() * 4), 1);
+        startPanic(L.p.x, L.p.z, env);   // (11.12) always, not 65%
         for (const k of ducks) { k.act = 'swim'; k.actT = 6 + R() * 6; k.tuck = Math.min(k.tuck, 0.3); }
       }
     }
@@ -748,6 +766,11 @@ export function createDucks(world, Q, scene) {
     L.alarmQ = Math.max(0, (L.alarmQ || 0) - dt);
     const onLand = ducks.filter((k) => k.sh && k.sh.ph !== 'go');
     if (alertNow && onLand.length && L.alarmQ <= 0 && env.quack) { L.alarmQ = 25; env.quack(onLand[0].p.x, onLand[0].p.z, 4 + Math.floor(R() * 4), 1); }
+    // the birds on land bolt for the water (the moment the alarm sends them off): the loud series and the calls on the run
+    const bolting = onLand.length && (L.st === 'flee' || L.alert > 0.6);
+    if (bolting && !L.boltLand) startPanic(onLand[0].p.x, onLand[0].p.z, env);
+    L.boltLand = !!bolting;
+    panicStep(dt, env);
     // by day a player right next to them sends the ducks on land straight up into the air (at night they run to the water)
     if (cam && !night && L.st !== 'fly' && onLand.some((k) => Math.hypot(k.p.x - cam.x, k.p.z - cam.z) < 5)) flushFromLand(cam, env);
     L.alert = approach(L.alert, alertNow || L.st === 'flee' ? 1 : 0, dt * (alertNow ? 2 : 0.3));

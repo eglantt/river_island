@@ -233,7 +233,9 @@ export function createAudio() {
     if (!ac) return;
     const dx = x - lis.x, dz = z - lis.z, d = Math.hypot(dx, dz) + 0.5;
     const rx = Math.cos(lis.yaw), rz = -Math.sin(lis.yaw), pan = Math.max(-0.9, Math.min(0.9, (dx * rx + dz * rz) / d));
-    const g = 1 / (1 + Math.pow(d / 9, 1.5));
+    // (11.12) alarm calls (k > 1) carry further (~60% at 12 m) and quiet the night chorus for a few seconds
+    const g = 1 / (1 + Math.pow(d / (k > 1 ? 15 : 9), 1.5));
+    if (k > 1) alarmUntil = ac.currentTime + 4;
     quackCall(ac, panner(pan), n, 0.5 * k * g, ac.currentTime + 0.03);
   }
   function frog(fr, vol) { const out = panner(fr.pan); frogCall(ac, out, fr, vol, ac.currentTime + 0.02); }
@@ -252,7 +254,7 @@ export function createAudio() {
     const g = ac.createGain(); env(g, t, 0.01, vol, dur); s.connect(fl); fl.connect(g); g.connect(out || master); s.start(t, R() * 2); s.stop(t + dur + 0.1);
   }
   function splash(vol) { if (!ac) return; const t = ac.currentTime; noiseBurst(t, 0.35, 'bandpass', 1800, 1.2, vol * 0.5, null, 700); noiseBurst(t + 0.05, 0.25, 'highpass', 3500, 0.7, vol * 0.25); }
-  let duckFrom = 0, duckTo = 0, nextFlap = 0;
+  let duckFrom = 0, duckTo = 0, nextFlap = 0, alarmUntil = 0;
   function thunder(delay, near) { if (!ac) return; const t = ac.currentTime + delay; thunderGraph(ac, master, noiseBuf, t, near); duckFrom = t; duckTo = t + 4.5; }
   const set = (g, v) => g.gain.setTargetAtTime(v, ac.currentTime, 0.4);
   function update(dt, s) {
@@ -275,7 +277,8 @@ export function createAudio() {
     set(ch.rain.g, s.rain * 0.28 * duck); set(ch.rainLow.g, s.rain * 0.17 * duck);
     const now = ac.currentTime;
     if (now > nextBird) { if (s.birds > 0.05 && R() < s.birds) chirp(0.05 + 0.05 * s.birds); nextBird = now + (0.6 + R() * 4) / (0.3 + s.birds); }
-    if (now > nextCricket) { if (s.crickets > 0.05) cricket(0.012 * s.crickets); nextCricket = now + 0.8 + R() * 1.5 / (0.2 + s.crickets); }
+    const hush = now < alarmUntil ? 0.67 : 1;   // duck alarm: the chorus a third quieter
+    if (now > nextCricket) { if (s.crickets > 0.05) cricket(0.012 * s.crickets * hush); nextCricket = now + 0.8 + R() * 1.5 / (0.2 + s.crickets); }
     if (s.lis) lis = s.lis;
     if (now > nextFrog && frogs.length) {
       // night: chorus — one frog starts, others answer; silences between bouts. Day: rare single voices.
@@ -284,8 +287,8 @@ export function createAudio() {
         if (now > chorusUntil && R() < 0.4) chorusUntil = now + 8 + R() * 20 * s.frogs;
         const inChorus = now < chorusUntil;
         if (inChorus || R() < s.frogs * 0.5) {
-          frogAt(pick(), 1.2 * s.frogs);
-          if (inChorus && R() < 0.65) { const f2 = pick(); setTimeout(() => { if (ac) frogAt(f2, 1.2 * s.frogs); }, 250 + R() * 900); }
+          frogAt(pick(), 1.2 * s.frogs * hush);
+          if (inChorus && R() < 0.65) { const f2 = pick(); setTimeout(() => { if (ac) frogAt(f2, 1.2 * s.frogs * hush); }, 250 + R() * 900); }
         }
         if (!inChorus && R() < 0.12) quietUntil = now + 6 + R() * 14;
         nextFrog = now + (inChorus ? 0.7 + R() * 1.4 : 2 + R() * 5);

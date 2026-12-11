@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.62 alpha';
+const VERSION = '0.0.63 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -559,9 +559,25 @@ function frame(now) {
   if (!(window.__island && window.__island.noFish)) fish.update(dt, gameTime, { cam: walkCam, view: camera, night: env.night, rain: W.rain, storm: W.storm, fx: wfx, splash: (p, v) => audio.splash(v * clamp(1 - p.distanceTo(camera.position) / 35, 0.1, 1)) });
   if (!(window.__island && window.__island.noDucks)) wfx.update(dt);
   // snakes notice only the walking player; the free camera and the auto flight are invisible to them
+  // free camera, U: markers over the animals (11.12) — snakes red, one carp of the school light blue, the roach pink,
+  // the drake orange, the gulls turquoise; over a fish under water the marker stands over the water at its place
   if (showMarks && freeCam) {
-    if (!snakeMarks) { snakeMarks = snakes.list().map(() => { const m = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.7, 12).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: 0xff3020, depthTest: false })); m.renderOrder = 99; scene.add(m); return m; }); }
-    snakes.list().forEach((s, i) => { const m = snakeMarks[i]; m.visible = true; m.position.set(s.hd.x, Math.max(world.H(s.hd.x, s.hd.z), 0) + 1.2 + 0.15 * Math.sin(gameTime * 4), s.hd.z); m.scale.setScalar(Math.max(1, camera.position.distanceTo(m.position) / 25)); });
+    const want = [];
+    for (const sn of snakes.list()) want.push([0xff3020, sn.hd.x, Math.max(world.H(sn.hd.x, sn.hd.z), 0), sn.hd.z]);
+    if (fish) {
+      const c0 = fish.carp[0]; want.push([0x4fb4ff, c0.p.x, Math.max(c0.p.y, 0), c0.p.z]);
+      for (const r of fish.roach) if (!r.hidden) want.push([0xff6fb5, r.p.x, Math.max(r.p.y, 0), r.p.z]);
+    }
+    if (ducks && ducks.birds[0]) { const p = ducks.birds[0].root.position; want.push([0xff8a1e, p.x, Math.max(p.y, world.H(p.x, p.z), 0) + 0.2, p.z]); }
+    if (gulls) for (const g of gulls.birds) { const p = g.root.position; want.push([0x2fd6c6, p.x, Math.max(p.y, world.H(p.x, p.z), 0) + 0.25, p.z]); }
+    if (!snakeMarks) snakeMarks = [];
+    while (snakeMarks.length < want.length) { const m = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.7, 12).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, fog: false, toneMapped: false })); m.renderOrder = 99; m.frustumCulled = false; scene.add(m); snakeMarks.push(m); }
+    snakeMarks.forEach((m, i) => {
+      const w = want[i]; m.visible = !!w; if (!w) return;
+      m.material.color.setHex(w[0]);
+      m.position.set(w[1], w[2] + 1.2 + 0.15 * Math.sin(gameTime * 4 + i), w[3]);
+      m.scale.setScalar(Math.max(1, camera.position.distanceTo(m.position) / 25));
+    });
   } else if (snakeMarks) snakeMarks.forEach((m) => { m.visible = false; });
   snakes.update(dt, gameTime, Object.assign({}, env, { birds: birdSpots(), cover: W.cover, rain: W.rain, cam: S.mode === 'walk' && !freeCam ? camera.position : null }));
   camp.update(dt, gameTime, { weather: S.weather, rain: W.rain, storm: W.storm, night: env.night });
