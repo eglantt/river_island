@@ -15,6 +15,7 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ kind: st.k
 const PKEY = 'birds-lab-anim';
 let P = Object.assign({}, ANIM_DEF);
 try { const s = JSON.parse(localStorage.getItem(PKEY) || 'null'); if (s && s.params) Object.assign(P, s.params); } catch (e) { /* ignore */ }
+if (P.neckExt != null) { if (P.neckExtGull == null || P.neckExtGull === ANIM_DEF.neckExtGull) P.neckExtGull = P.neckExt; delete P.neckExt; }   // an old build: its neck value was for the gull
 const saveP = () => { try { localStorage.setItem(PKEY, JSON.stringify({ params: P })); } catch (e) { /* ignore */ } };
 
 // ---------------------------------------------------------------- renderer, scene
@@ -247,7 +248,7 @@ function startScenario(k) {
   const o = Object.assign({}, ORIG.scen); o.z += st.all ? (i - 1) * 0.7 : 0;
   b.anim = { id: SCENARIO[0].id, t: 0, o, si: 0, bl: 0, from: b.cur, fromPos: b.root.position.clone(), fromYaw: b.root.rotation.y };
 }
-function nextScenarioStep(b, res) {
+function nextScenarioStep(b, res) {  // (the landing origin is its touch-down point)
   b.anim.si = (b.anim.si + 1) % SCENARIO.length;
   const step = SCENARIO[b.anim.si];
   let o;
@@ -255,7 +256,8 @@ function nextScenarioStep(b, res) {
   else {
     o = { x: res.pos[0], y: res.pos[1], z: res.pos[2], yaw: res.yaw, straight: !!step.straight };
     if (step.id === 'landWater' || step.id === 'landGround') {   // the landing's origin is its touch-down point ahead
-      o = { x: o.x + 2.6 * Math.cos(o.yaw), y: 0, z: o.z - 2.6 * Math.sin(o.yaw), yaw: o.yaw };
+      const lead = -ACTIONS[step.id].f(b.kind, P, 0, { x: 0, y: 0, z: 0, yaw: 0 }).pos[0];
+      o = { x: o.x + lead * Math.cos(o.yaw), y: 0, z: o.z - lead * Math.sin(o.yaw), yaw: o.yaw };
     }
     if (ACTIONS[step.id].where !== 'air' && step.id !== 'landWater' && step.id !== 'landGround') o.y = 0;
   }

@@ -7,13 +7,14 @@ import { sm } from './rig.js';
 
 // defaults = the user's build of 11.12
 export const ANIM_DEF = {
-  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExt: 0.7, stepLen: 1.35, sway: 1,
+  flapHz: 0.67, flapAmp: 1.5, upFold: 0.35, flyPitch: 6, neckExtDuck: 1, neckExtGull: 0.7, duckT: 4, stepLen: 1.35, sway: 1,
   waterLine: 0, jumpH: 1.2, speed: 0.6, glideShare: 0.5,
 };
 export const ANIM_SLIDERS = [
   ['flapHz', 'Частота взмахов ×', 0.3, 2, 0.01], ['flapAmp', 'Размах взмахов ×', 0.3, 1.6, 0.01],
   ['upFold', 'Складывание кисти на подъёме', 0, 0.8, 0.01], ['flyPitch', 'Наклон тела в полёте, °', -15, 15, 0.5],
-  ['neckExt', 'Вытягивание шеи в полёте ×', 0.7, 1.3, 0.01], ['glideShare', 'Чайка: доля парения', 0, 0.9, 0.01],
+  ['neckExtDuck', 'Шея в полёте: утка ×', 0.7, 1.3, 0.01], ['neckExtGull', 'Шея в полёте: чайка ×', 0.5, 1.3, 0.01],
+  ['duckT', 'Утка: взлёт / посадка, с', 3, 5, 0.1], ['glideShare', 'Чайка: доля парения', 0, 0.9, 0.01],
   ['stepLen', 'Длина шага ×', 0.5, 1.6, 0.01], ['sway', 'Раскачка при ходьбе ×', 0, 2, 0.01],
   ['waterLine', 'Посадка на воде, см (+ выше)', -3, 3, 0.1], ['jumpH', 'Высота прыжка при взлёте ×', 0.4, 1.8, 0.01],
   ['speed', 'Скорость перемещения ×', 0.3, 2, 0.01],
@@ -70,7 +71,7 @@ function flyPose(kind, P, t, strength = 1) {
   p.wing = blend(g.wing, Object.assign({}, g.wing, f.wing), w);
   p.pitch += P.flyPitch + f.pitch * w;
   p.pos = [p.pos[0], p.pos[1] + f.bob * w];
-  p.neckScale *= P.neckExt;
+  p.neckScale *= isDuck(kind) ? P.neckExtDuck : P.neckExtGull;
   p.tail = 2 * Math.sin(t * 1.3);
   void sp;
   return p;
@@ -189,8 +190,42 @@ function gullRun(kind, P, t, o, water) {
   }
   return { p, pos: at(o, f, u), yaw: o.yaw, splash };
 }
-A.takeoffWater = { name: 'Взлёт с воды', where: 'water', dur: 4.5, loop: false, f(kind, P, t, o) {
+// mallard takeoff, spread over P.duckT seconds (4 s by default) until level flight:
+// crouch — push-off with the wings flung up — slow climb on the first beats — climb with speed, levelling off
+function integ(fn, t, n = 40) { let s = 0; const h = t / n; for (let i = 0; i < n; i++) s += fn((i + 0.5) * h) * h; return s; }
+function duckTakeoff(kind, P, t, o, water) {
+  const K = P.duckT / 4, tt = t / K;          // the profile below is written for 4 s
+  const st = base(kind, water ? 'swim' : 'stand'), tk = base(kind, 'takeoff');
+  const crouch = Object.assign(JSON.parse(JSON.stringify(st)), { pitch: st.pitch + 10, pos: [0, st.pos[1] - 1.5], neckScale: 0.85, head: st.head - 6 });
+  crouch.neck = st.neck.map((v) => v - 16);
+  crouch.wing = { elev: 72, fold: 0.92, sweep: 0, roll: 0, glide: 0, dip: 0 };
+  const c = sm(0, 0.4, tt), push = sm(0.4, 0.62, tt), beats = sm(0.55, 0.8, tt), lvl = sm(2.0, 3.8, tt);
+  let p = blend(st, crouch, c);
+  if (tt > 0.4) {
+    const up = Object.assign(JSON.parse(JSON.stringify(st)), { pitch: 30, tail: 20, neck: [55, 35, 15], head: -4, neckScale: 1 });
+    up.wing = { elev: -88, fold: 0.1, sweep: -12, roll: 0, glide: 0, dip: -6 };
+    up.toe = [-20, -30];
+    p = blend(p, up, push);
+  }
+  if (tt > 0.55) {
+    // the neck stays stretched forward from the push-off on
+    const climb = flyPose(kind, P, t - 0.55 * K, 1.25);
+    climb.pitch = lerp(30, 42, sm(0.6, 1.6, tt)); climb.feet = tk.feet.map((q) => [q[0] + 2, q[1]]); climb.toe = tk.toe; climb.tail = lerp(32, -10, sm(0.9, 1.9, tt)); climb.tailFan = 0.7;
+    climb.wing.elev = Math.min(climb.wing.elev, lerp(-5, 70, sm(0.75, 1.9, tt))); climb.wing.dip = Math.min(climb.wing.dip, lerp(0, 40, sm(0.75, 1.9, tt)));   // first strokes close to the ground / water
+    p = blend(p, climb, beats);
+    p = blend(p, flyPose(kind, P, t - 0.55 * K, 1.05), lvl);
+  }
+  // smooth climb: a little hop, slow rise on the first beats, then a shallow climb with growing speed
+  const u = 0.05 * push + 0.42 * P.jumpH * sm(0.5, 2.2, tt) + 0.75 * sm(1.6, 4.0, tt);
+  const f = K * integ((s) => 0.12 * sm(0.4, 1.0, s) + 1.0 * sm(1.2, 4.0, s), Math.max(0, tt)) * (P.speed / 0.6);
+  let splash = 0;
+  if (water) splash = 1.4 * sm(0.38, 0.45, tt) * (1 - sm(0.6, 1.1, tt)) + 0.5 * sm(0.6, 0.7, tt) * (1 - sm(1.1, 1.5, tt));
+  return { p, pos: at(o, f, u), yaw: o.yaw, splash };
+}
+A.takeoffWater = { name: 'Взлёт с воды', where: 'water', dur: 6, loop: false, f(kind, P, t, o) {
   if (!isDuck(kind)) return gullRun(kind, P, t, o, true);
+  return duckTakeoff(kind, P, t, o, true);
+  // (old duck version below is no longer used)
   // the duck: a short crouch, then a jump almost straight up off the water, then a climbing flight
   const swim = base(kind, 'swim'), tk = base(kind, 'takeoff');
   const c = sm(0, 0.35, t), j = sm(0.35, 0.85, t), cl = sm(0.85, 2.2, t);
@@ -203,8 +238,9 @@ A.takeoffWater = { name: 'Взлёт с воды', where: 'water', dur: 4.5, loo
   const splash = sm(0.3, 0.4, t) * (1 - sm(0.45, 0.8, t));
   return { p, pos: at(o, f, u), yaw: o.yaw, splash };
 } };
-A.takeoffGround = { name: 'Взлёт с земли', where: 'land', dur: 4.5, loop: false, f(kind, P, t, o) {
+A.takeoffGround = { name: 'Взлёт с земли', where: 'land', dur: 6, loop: false, f(kind, P, t, o) {
   if (!isDuck(kind)) return gullRun(kind, P, t, o, false);
+  return duckTakeoff(kind, P, t, o, false);
   // mallard: crouch — push-off with the wings flung up — near-vertical climb on full beats — level off
   const st = base(kind, 'stand'), tk = base(kind, 'takeoff');
   const crouch = Object.assign(base(kind, 'stand'), { pitch: st.pitch + 10, pos: [0, st.pos[1] - 1.5], neck: st.neck.map((v) => v - 18), neckScale: 0.85, head: st.head - 6 });
@@ -275,8 +311,9 @@ function landing(kind, P, t, o, water) {
   void d;
   return { p, pos: at(o, f, u), yaw: o.yaw, splash };
 }
-function duckLandGround(kind, P, t, o) {
+function duckLandGround(kind, P, t, o, tr) {
   const st = base(kind, 'stand'), pre = base(kind, 'prelanding');
+  pre.neck = [40, 25, 10]; pre.neckLow = 0.6;
   const tTouch = 2.5;
   let p, f, u;
   if (t < tTouch) {
@@ -288,9 +325,11 @@ function duckLandGround(kind, P, t, o) {
     const brake = Object.assign({}, fb.wing, { sweep: 22, roll: 10 });
     p.wing = blend(base(kind, 'glide').wing, brake, sm(1.0, 1.4, t));
     p.wing = blend(p.wing, { elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 }, sm(tTouch - 0.65, tTouch - 0.3, t));
-    const k = t / tTouch;
-    f = -2.4 * (1 - sm(0, 1, k * 0.9 + 0.1 * k));
-    u = 0.7 * Math.pow(1 - sm(0, 1, k), 1.2);
+    // height and distance on real time: level approach at 1.4 m/s, the speed falls during the braking, smooth descent
+    const tN = 0.5 + 0.75 * P.duckT, D = 0.375 * P.duckT;
+    const vel = (s) => lerp(1.4, 0.3, sm(tN - D, tN, s));
+    f = -integ(vel, tN) + integ(vel, Math.max(0, tr));
+    u = 0.7 * (1 - sm(0, tN, tr));
     // the body is carried high: with the body upright the feet hang down to the ground at touch-down
     p.pos = [0, lerp(p.pos[1], st.pos[1] + 11, fl)];
     p.feet = blend(p.feet, [[st.feet[0][0] + 6, 0], [st.feet[1][0] + 4, 0.5]].map((q) => [q[0], q[1] - (u * 100 / SPECIES[kind].k)]), sm(1.8, tTouch, t));
@@ -307,7 +346,7 @@ function duckLandGround(kind, P, t, o) {
     p.wing = blend({ elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 }, foldPose(SPECIES[kind], fs).wing, sm(tTouch, tTouch + 0.15, t));
     p.wing = Object.assign({}, foldPose(SPECIES[kind], fs).wing, fs > 0.02 ? {} : p.wing);
     if (t > tTouch + 1.0 && t < tTouch + 1.5) p.tail += 6 * Math.sin((t - tTouch) * 30) * (1 - sm(tTouch + 1.2, tTouch + 1.5, t));
-    f = 0.18 * sm(tTouch, tTouch + 0.5, t); u = 0;
+    { const x = Math.min(1, (t - tTouch) / 0.5); f = 0.075 * (1 - (1 - x) * (1 - x)); } u = 0;
   }
   return { p, pos: at(o, f, u), yaw: o.yaw };
 }
@@ -326,8 +365,9 @@ function lwDist(t) {   // distance from the touch-down point (negative before it
   let s = 0; for (let i = 0; i < n; i++) s += lwSpeed(a + (i + 0.5) * h) * h;
   return t < LW.tTouch ? -s : s;
 }
-function waterLanding(kind, P, t, o) {
+function waterLanding(kind, P, t, o, tr) {
   const pre = base(kind, 'prelanding'), sw = base(kind, 'swim'), tT = LW.tTouch;
+  if (isDuck(kind)) { pre.neck = [40, 25, 10]; pre.neckLow = 0.6; pre.tail = 5; pre.pitch = 26; }
   pre.pos = [pre.pos[0], sw.pos[1] + 4];
   let p, u, splash = 0;
   const raised = { elev: -80, fold: 0.1, sweep: 0, roll: 0, glide: 0, dip: 0 };
@@ -338,7 +378,9 @@ function waterLanding(kind, P, t, o) {
     const fb = flap(kind, Object.assign({}, P, { upFold: 0.25 }), t - 1.1, 1.15);
     p.wing = blend(base(kind, 'glide').wing, Object.assign({}, fb.wing, { sweep: 20, roll: 10 }), sm(1.0, 1.3, t));
     p.wing = blend(p.wing, raised, sm(tT - 0.45, tT - 0.1, t));
+    if (tr != null) { p.wing.elev = Math.min(p.wing.elev, lerp(70, 0, sm(tT - 0.9, tT - 0.5, t))); p.wing.dip = Math.min(p.wing.dip, lerp(40, 0, sm(tT - 0.9, tT - 0.5, t))); }
     u = 0.8 * Math.pow(Math.max(0, 1 - t / tT), 0.75);   // stays in the air until touch-down
+    if (tr != null) u = 0.8 * (1 - sm(0, 0.5 + 0.75 * P.duckT, tr));   // duck: a smooth descent, no drop at the end
   } else {
     const k = sm(tT, tT + 0.6, t);
     p = blend(pre, sw, k);
@@ -355,8 +397,14 @@ function waterLanding(kind, P, t, o) {
   }
   return { p, pos: at(o, lwDist(t), u), yaw: o.yaw, splash };
 }
-A.landWater = { name: 'Посадка на воду', where: 'water', dur: 5.5, loop: false, f(kind, P, t, o) { return waterLanding(kind, P, t, o); } };
-A.landGround = { name: 'Посадка на землю', where: 'land', dur: 5.0, loop: false, f(kind, P, t, o) { return isDuck(kind) ? duckLandGround(kind, P, t, o) : landing(kind, P, t, o, false); } };
+function duckWarp(P, t, oldTouch, oldBrake) {
+  const tN = 0.5 + 0.75 * P.duckT, D = 0.375 * P.duckT;   // touch-down at ~3.5 s, braking ~1.5 s (for 4 s)
+  return t < tN ? oldTouch - (tN - t) * (oldBrake / D) : t - tN + oldTouch;
+}
+A.landWater = { name: 'Посадка на воду', where: 'water', dur: 7, loop: false, f(kind, P, t, o) {
+  return isDuck(kind) ? waterLanding(kind, P, duckWarp(P, t, LW.tTouch, 1.3), o, t) : waterLanding(kind, P, t, o);
+} };
+A.landGround = { name: 'Посадка на землю', where: 'land', dur: 6.5, loop: false, f(kind, P, t, o) { return isDuck(kind) ? duckLandGround(kind, P, duckWarp(P, t, 2.5, 1.6), o, t) : landing(kind, P, t, o, false); } };
 A.fold = { name: 'Складывание крыльев', where: 'land', dur: 4, loop: true, f(kind, P, t, o) {
   const s = sm(0.3, 3.2, t);
   const p = normalize(SPECIES[kind], Object.assign(foldPose(SPECIES[kind], s), { onGround: 1 }));
@@ -381,7 +429,7 @@ function preenBout(t) {
   let t0 = 0;
   for (let k = 0; k < 400; k++) {
     const dur = 1.5 + 1.5 * hsh(k * 3 + 1), gap = 0.3 + 1.2 * hsh(k * 3 + 2), r = hsh(k * 3 + 3);
-    if (t < t0 + dur + gap) return { k, side: r < 0.4 ? 1 : (r < 0.8 ? -1 : 0), u: t - t0, dur };
+    if (t < t0 + dur + gap) return { k, side: r < 0.45 ? 1 : (r < 0.9 ? -1 : 0), u: t - t0, dur };
     t0 += dur + gap;
   }
   return { k: 0, side: 1, u: 0, dur: 1 };
