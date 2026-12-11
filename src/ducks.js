@@ -28,11 +28,13 @@ export function createDucks(world, Q, scene) {
   });
   const meshes = Object.fromEntries(birds.map((b, i) => ['b' + i, b.root]));
   const ORIGIN = { x: 0, y: 0, z: 0, yaw: 0 };
+  // the pose shown last (to blend from when an activity changes)
+  const cap = (b) => (b.cur ? normalize(b.sp, b.cur) : null);
   // level of detail: the feathers are posed on the CPU, so a far or off-screen bird is re-posed only every few frames
   // (its position and heading still move every frame)
   const LOD = { frame: 0, view: null, fr: new THREE.Frustum(), m: new THREE.Matrix4(), sph: new THREE.Sphere(new V(), 0.7) };
   function show(b, pose, x, y, z, yaw) {
-    b.root.position.set(x, y, z); b.root.rotation.y = yaw;
+    b.root.position.set(x, y, z); b.root.rotation.y = yaw; b.cur = pose;
     let every = 1;
     if (LOD.view) {
       const d = LOD.view.position.distanceTo(b.root.position);
@@ -59,6 +61,14 @@ export function createDucks(world, Q, scene) {
     return null;
   };
   const sideOf = (p) => (p.z >= world.mz(p.x) ? 1 : -1);
+  // near the island: within ~30-40 m of its shore, or by its tail bar
+  const isleNear = (x, z) => { if (world.islandE(x, z) < 2.6) return true; const f = world.bar.frame(x, z); return f[0] > -0.1 && f[0] < 1.5 && Math.abs(f[1]) < 14; };
+  // grass on the ground (the same rule that colours the terrain; the tail bar is bare sand)
+  const grassK = (x, z) => {
+    const h = H(x, z), nz = N.n2(x * 0.09, z * 0.09), n2 = N.n2(x * 0.31, z * 0.31 + 4.1), f = world.bar.frame(x, z), tq = world.bar.q(x, z);
+    const barK = sm(0.15, 0.33, f[0] + 0.07 * n2) * sm(2.8, 1.9, tq + 0.25 * n2);
+    return sm(0.27 + nz * 0.12, 0.4 + nz * 0.12 + 0.05 * n2, h) * (1 - barK);
+  };
   // the island is the flock's favourite place: shallows round its shore, the backwaters at its reeds, the calm
   // water by the tail bar; then the reeds and banks of the river, now and then open water
   const B = world.bar;
@@ -96,8 +106,8 @@ export function createDucks(world, Q, scene) {
         if (r < 0.65 && t < 250) { c = barRoost(); kind = 'bar'; if (!c) continue; }
         else if (t < 400) { kind = 'reed'; const L = reedAll; if (!L.length) continue; c = offReed(L[Math.floor(R() * L.length)]); if (!c) continue; }
         else { kind = 'shore'; c = shoreNear(from, 60); if (!c) continue; }
-      } else if (r < 0.37) { kind = 'isle'; c = isleWater(); if (!c) continue; }
-      else if (r < 0.62) { kind = 'reed'; const rp = reedAll[Math.floor(R() * reedAll.length)]; if (!rp || Math.abs(rp.x) > 95) continue; c = offReed(rp); if (!c) continue; }
+      } else if (r < 0.55) { kind = 'isle'; c = isleWater(); if (!c) continue; }
+      else if (r < 0.75) { kind = 'reed'; const rp = reedAll[Math.floor(R() * reedAll.length)]; if (!rp || Math.abs(rp.x) > 95) continue; c = offReed(rp); if (!c) continue; }
       else {
         kind = r < 0.9 ? 'bank' : 'open';
         const dir = Math.abs(from.x) > 45 && R() < 0.75 ? -Math.sign(from.x) : (R() < 0.5 ? -1 : 1), x = Math.max(-90, Math.min(90, from.x + dir * (20 + R() * 55)));
@@ -107,6 +117,8 @@ export function createDucks(world, Q, scene) {
         c = new V(x, 0, z);
       }
       if (Math.abs(c.x) > 170) continue;
+      // the flock keeps mostly to the island: places far from it are taken less often
+      if (!o.night && kind !== 'isle' && !isleNear(c.x, c.z) && R() < 0.6) continue;
       const dFrom = c.distanceTo(from);
       if (dFrom < (o.near || o.night ? 6 : 18)) continue;
       if (dFrom > (o.night ? (c.kind === 'bar' ? 90 : 60) : 75)) continue;
@@ -323,101 +335,237 @@ export function createDucks(world, Q, scene) {
     }
   }
   // ---------- going ashore ----------
-  // By day, while the flock lingers near a gentle open shore (no reeds, trees, bushes, stones, not by the camp),
-  // a few ducks walk out of the water, stand, preen, sit or stand on one leg, and come back after a while.
+  // The flock swims up to a gentle open shore (the island and its tail bar first), most of the ducks walk out of
+  // the water on their feet through the shallows (floating -> wading -> walking), spend a while on land and walk back.
+  // By day about a fifth of the daylight is spent so; at night the flock sleeps on land (on the island near the
+  // grass when it can), sitting or standing on one leg with the bill under the wing.
   const near = (list, x, z, pad) => list.some((o) => Math.hypot(o[0] - x, o[1] - z) < o[2] + pad);
-  function shoreSpot(home, cam, r0 = 2) {
-    const reedsNear = reedAll.filter((p) => Math.abs(p.x - home.x) < 14 && Math.abs(p.z - home.z) < 14);
-    const ca = U.uCampA.value;
-    for (let tr = 0, nt = r0 ? 500 : 12; tr < nt; tr++) {
-      const a = R() * 6.283, r = r0 + R() * (r0 ? 14 : 1.5), x = home.x + Math.cos(a) * r, z = home.z + Math.sin(a) * r, h = H(x, z);
-      if (h < 0.03 || h > 0.4) continue;
-      if (Math.abs(H(x + 0.6, z) - H(x - 0.6, z)) > 0.16 || Math.abs(H(x, z + 0.6) - H(x, z - 0.6)) > 0.16) continue;
-      // the way in from the water: first towards the home water, then any side; water within 3 m, no bumps on the way
-      const h0 = Math.atan2(home.z - z, home.x - x);
-      let entry = null, ex = 0, ez = 0;
-      for (let j = 0; j < 12 && !entry; j++) {
-        const aj = h0 + (j & 1 ? 1 : -1) * Math.ceil(j / 2) * 0.52; ex = Math.cos(aj); ez = Math.sin(aj);
-        let prev = h;
-        for (let d = 0.2; d < 3.1; d += 0.2) { const hh = H(x + ex * d, z + ez * d); if (hh > prev + 0.03) break; prev = hh; if (hh < -0.14) { entry = new V(x + ex * d, 0, z + ez * d); break; } }
-      }
-      if (!entry) continue;
-      if (reedsNear.some((p) => Math.hypot(p.x - x, p.z - z) < 1.4)) continue;
-      if (near(world.trunks, x, z, 1.2) || near(world.rockList, x, z, 0.6) || near(world.bushList, x, z, 1.0)) continue;
-      if (Math.hypot(ca.x - x, ca.y - z) < 5 || Math.hypot(ca.z - x, ca.w - z) < 5) continue;
-      if (cam && Math.hypot(cam.x - x, cam.z - z) < 12) continue;
-      return { spot: new V(x, h, z), entry, dir: new V(-ex, 0, -ez) };
+  const SWIM = -0.12;                                   // deeper than this the duck floats
+  // from a point on land down to swimming depth along a direction: no bumps on the way; null if no way
+  function traceToWater(x, z, h, ang, maxD) {
+    const ex = Math.cos(ang), ez = Math.sin(ang); let minH = h, wl = -1;
+    for (let d = 0.25; d <= maxD; d += 0.25) {
+      const hh = H(x + ex * d, z + ez * d);
+      if (hh > minH + 0.05) return null;
+      minH = Math.min(minH, hh);
+      if (wl < 0 && hh < 0) wl = d;
+      if (hh < SWIM - 0.01) return { d, wl: wl < 0 ? d : wl, ex, ez };
     }
     return null;
   }
-  // gentle beaches over the whole river, found once: when there is none next to the flock, it swims to one now and then
-  const beaches = [];
-  for (let i = 0; i < 60000 && beaches.length < 60; i++) {
-    const x = (R() - 0.5) * 320, z = (R() - 0.5) * 320, h = H(x, z); if (h < 0.03 || h > 0.4) continue;
-    const s0 = shoreSpot(new V(x, 0, z), null, 0); if (!s0) continue;
-    const w = s0.entry.clone(); for (let d = 0; d < 6 && H(w.x, w.z) > -0.32; d++) w.addScaledVector(s0.dir, -0.5);
-    if (H(w.x, w.z) > -0.32 || beaches.some((b) => b.distanceTo(w) < 12)) continue;
-    beaches.push(w);
+  const reedIn = (list, x0, z0, x1, z1, pad) => {
+    const L2 = Math.hypot(x1 - x0, z1 - z0), nS = Math.max(1, Math.ceil(L2 / 0.8));
+    for (let k = 0; k <= nS; k++) { const x = x0 + (x1 - x0) * k / nS, z = z0 + (z1 - z0) * k / nS; for (const p of list) if (Math.abs(p.x - x) < pad && Math.abs(p.z - z) < pad) return true; }
+    return false;
+  };
+  // a place on land near `home` with a way in from the water; o.night: a little further from the water,
+  // o.grass: within 1-3 m of the grass edge but not in the grass; o.avoid: other birds' places to keep clear of
+  function shoreSpot(home, cam, r0 = 2, o = {}) {
+    const RR = o.rr || 16, reedsNear = reedAll.filter((p) => Math.abs(p.x - home.x) < RR + 16 && Math.abs(p.z - home.z) < RR + 16);
+    const ca = U.uCampA.value, wl0 = o.night ? 1.5 : 1.0, wl1 = o.night ? 6 : 4.5;
+    for (let tr = 0, nt = r0 ? 400 : 2; tr < nt; tr++) {
+      const a = R() * 6.283, r = r0 + R() * (r0 ? RR : 1.5), x = home.x + Math.cos(a) * r, z = home.z + Math.sin(a) * r, h = H(x, z);
+      if (h < 0.02 || h > (o.night ? 0.5 : 0.45)) continue;
+      if (Math.abs(H(x + 0.6, z) - H(x - 0.6, z)) > 0.16 || Math.abs(H(x, z + 0.6) - H(x, z - 0.6)) > 0.16) continue;
+      if (near(world.trunks, x, z, 1.2) || near(world.rockList, x, z, 0.6) || near(world.bushList, x, z, 1.0)) continue;
+      if (Math.hypot(ca.x - x, ca.y - z) < 5 || Math.hypot(ca.z - x, ca.w - z) < 5) continue;
+      if (cam && Math.hypot(cam.x - x, cam.z - z) < 12) continue;
+      if (o.avoid && o.avoid.some((q2) => Math.hypot(q2.x - x, q2.z - z) < 3)) continue;
+      if (o.grass) {
+        if (grassK(x, z) > 0.35) continue;
+        let g = false; for (let j = 0; j < 8 && !g; j++) { const b2 = j * 0.785; for (const rr of [1.5, 2.5]) if (grassK(x + Math.cos(b2) * rr, z + Math.sin(b2) * rr) > 0.6) g = true; }
+        if (!g) continue;
+      }
+      // the way in from the water: first towards the home water, then any side
+      const tow = o.toward || home, h0 = Math.atan2(tow.z - z, tow.x - x);
+      let tw = null;
+      for (let j = 0; j < 16 && !tw; j++) {
+        const t2 = traceToWater(x, z, h, h0 + (j & 1 ? 1 : -1) * Math.ceil(j / 2) * 0.4, 14);
+        if (t2 && t2.wl >= wl0 && t2.wl <= wl1) tw = t2;
+      }
+      if (!tw) continue;
+      let ed = tw.d + 0.6; if (H(x + tw.ex * ed, z + tw.ez * ed) > SWIM) ed = tw.d;
+      const entry = new V(x + tw.ex * ed, 0, z + tw.ez * ed);
+      // the flock must be able to swim to it straight from where it is
+      if (o.toward && (Math.hypot(entry.x - tow.x, entry.z - tow.z) > 9 || !clear(tow.x, tow.z, (entry.x - tow.x) / Math.max(0.1, Math.hypot(entry.x - tow.x, entry.z - tow.z)), (entry.z - tow.z) / Math.max(0.1, Math.hypot(entry.x - tow.x, entry.z - tow.z)), Math.max(0, Math.hypot(entry.x - tow.x, entry.z - tow.z) - 1.5)))) continue;
+      if (reedIn(reedsNear, x, z, entry.x, entry.z, 0.7)) continue;
+      return { spot: new V(x, h, z), entry, dir: new V(-tw.ex, 0, -tw.ez) };
+    }
+    return null;
   }
-  const SHORE_ACTS = [['idle', 0.35], ['preen', 0.3], ['sit', 0.2], ['oneleg', 0.15]];
-  const pickAct = () => { let r = R(); for (const [a, w] of SHORE_ACTS) { if ((r -= w) < 0) return a; } return 'idle'; };
-  function sendAshore(cam) {
-    const s0 = shoreSpot(leader.home, cam); if (!s0) return false;
-    const side = new V(-s0.dir.z, 0, s0.dir.x), m = 1 + Math.floor(R() * Math.min(n, 3));
-    const pick = ducks.map((k, i) => i).sort(() => R() - 0.5).slice(0, m);
-    pick.forEach((i, j) => {
-      const off = (j - (m - 1) / 2) * 0.7, sp = s0.spot.clone().addScaledVector(side, off), en = s0.entry.clone().addScaledVector(side, off * 0.8);
-      sp.y = H(sp.x, sp.z);
-      if (sp.y < 0.02 || sp.y > 0.35 || H(en.x, en.z) > -0.1) return;
-      ducks[i].sh = { ph: 'go', t: 0, spot: sp, entry: en, stay: 25 + R() * 50, act: pickAct(), actT: 0, actDur: 8 + R() * 10, prev: null, bl: 1 };
-    });
+  // gentle shores over the whole river, found once: water points to swim to (the island's first), and places
+  // to sleep on land at night (on the island near the grass, on the tail bar, then any other shore)
+  const beaches = [], roosts = [];
+  {
+    const tryAt = (x, z, night, grass) => {
+      const s0 = shoreSpot(new V(x, 0, z), null, 0, { night, grass }); if (!s0) return null;
+      const w = s0.entry.clone(); for (let d = 0; d < 8 && H(w.x, w.z) > -0.32; d++) w.addScaledVector(s0.dir, -0.5);
+      return H(w.x, w.z) > -0.32 ? null : { w, c: s0.spot.clone(), isle: isleNear(x, z), s0 };
+    };
+    for (let i = 0; i < 40000 && beaches.length < 70; i++) {
+      const isl = i % 3 === 0, x = isl ? (R() - 0.5) * 120 : (R() - 0.5) * 320, z = isl ? world.zc0 + (R() - 0.5) * 80 : (R() - 0.5) * 320, h = H(x, z);
+      if (h < 0.02 || h > 0.45) continue;
+      const b2 = tryAt(x, z, false, false); if (!b2 || beaches.some((q2) => q2.w.distanceTo(b2.w) < 10)) continue;
+      beaches.push(b2);
+    }
+    for (let i = 0; i < 30000 && roosts.length < 24; i++) {
+      const x = (R() - 0.5) * 120, z = world.zc0 + (R() - 0.5) * 80, h = H(x, z);
+      if (h < 0.02 || h > 0.5 || !isleNear(x, z)) continue;
+      const onBar = world.bar.q(x, z) < 1.2 && world.bar.frame(x, z)[0] > 0.25;
+      const b2 = tryAt(x, z, true, !onBar); if (!b2 || roosts.some((q2) => q2.c.distanceTo(b2.c) < 6)) continue;
+      b2.bar = onBar; roosts.push(b2);
+    }
+    for (const b2 of beaches) if (!b2.isle && roosts.length < 40) roosts.push(b2);
+  }
+  const SHORE_ACTS = [['idle', 0.3], ['preen', 0.3], ['sit', 0.2], ['oneleg', 0.1], ['shuffle', 0.1]];
+  const SLEEP_ACTS = [['sleepSit', 0.75], ['sleepLeg', 0.25]];
+  const pickFrom = (L2) => { let r = R(); for (const [a, w] of L2) { if ((r -= w) < 0) return a; } return L2[0][0]; };
+  const pickAct = () => pickFrom(SHORE_ACTS);
+  const okGround = (p, avoid) => {
+    const h = H(p.x, p.z); if (h < 0.015 || h > 0.55) return false;
+    if (Math.abs(H(p.x + 0.4, p.z) - H(p.x - 0.4, p.z)) > 0.14 || Math.abs(H(p.x, p.z + 0.4) - H(p.x, p.z - 0.4)) > 0.14) return false;
+    if (near(world.trunks, p.x, p.z, 0.8) || near(world.rockList, p.x, p.z, 0.4) || near(world.bushList, p.x, p.z, 0.7)) return false;
+    if (avoid && avoid.some((q2) => Math.hypot(q2.x - p.x, q2.z - p.z) < 2.5)) return false;
     return true;
+  };
+  // the flock goes ashore at s0: by day most of it (one or two may stay on the water), at night all of it;
+  // places side by side along the shore, a little apart (closer at night)
+  function startVisit(s0, nightV, avoid) {
+    const side = new V(-s0.dir.z, 0, s0.dir.x), inl = s0.dir;
+    const m = nightV ? n : Math.max(1, n - Math.floor(R() * Math.min(3, n)));
+    const pick = ducks.map((k, i) => i).filter((i) => !ducks[i].fly && !ducks[i].sh).sort(() => R() - 0.5).slice(0, m);
+    const sp = nightV ? 0.62 : 0.8;
+    const SL = [[0, 0], [1, 0], [-1, 0], [0.5, 0.9], [-0.5, 0.9], [1.5, 0.9], [-1.5, 0.9], [2, 0], [-2, 0], [0, 1.8], [1, 1.8], [-1, 1.8]];
+    let used = 0, sent = 0;
+    const yawIn = Math.atan2(-inl.z, inl.x);
+    for (const i of pick) {
+      let slot = null, lat = 0;
+      for (; used < SL.length && !slot; used++) {
+        const [a, b2] = SL[used], p = s0.spot.clone().addScaledVector(side, a * sp).addScaledVector(inl, b2 * sp);
+        if (!okGround(p, avoid) || (nightV && grassK(p.x, p.z) > 0.6)) continue;
+        p.y = H(p.x, p.z); slot = p; lat = a * sp;
+      }
+      if (!slot) break;
+      const en = s0.entry.clone().addScaledVector(side, lat * 0.9);
+      if (H(en.x, en.z) > SWIM) en.copy(s0.entry);
+      ducks[i].sh = {
+        ph: 'go', t: 0, spot: slot, entry: en, night: nightV, act: nightV ? pickFrom(SLEEP_ACTS) : pickAct(), actT: 0,
+        actDur: nightV ? 120 + R() * 280 : 8 + R() * 10, prev: null, bl: 1,
+        // at night each bird settles facing its own way; by day they face the water now and then
+        yaw0: nightV ? yawIn + (R() - 0.5) * 3 : yawIn + Math.PI + (R() - 0.5) * 1.6,
+      };
+      sent++;
+    }
+    return sent > 0;
   }
   const walkSpeed = (kind) => { const r = walkPose(kind, GP, 0); return r.v; };
+  const dlog = [];
+  const recall = (fast) => { if (dlog.length < 50) dlog.push('recall ' + leader.st); for (const k of ducks) if (k.sh) { if (k.sh.ph === 'go') k.sh = null; else if (k.sh.ph !== 'back' && k.sh.ph !== 'turn') { k.sh.prev = cap(birds[ducks.indexOf(k)]); k.sh.ph = 'turn'; k.sh.t = 0; k.sh.fast = fast ? 1 : 0; } else if (fast) k.sh.fast = 1; } };
+  // tuck: the head laid back with the bill under the wing (sleep), u 0..1
+  const tuckPose = (p, u, side) => { if (u <= 0.01) return p; p.preen = Math.max(p.preen || 0, u * 0.85); p.preenSide = side; p.nib = 0; p.neckScale = lerpN(p.neckScale || 1, 0.8, u); p.neckYaw = (p.neckYaw || 0) * (1 - u); return p; };
   function shoreStep(k, i, dt, t, env, alarm) {
     const S = k.sh, b = birds[i], kind = b.kind;
     S.t += dt;
-    if (alarm && (S.ph === 'stay' || S.ph === 'out')) { S.ph = 'turn'; S.t = 0; S.fast = 1; }
-    const fromTo = (A, B2, s2) => [lerpN(A.x, B2.x, s2), lerpN(A.z, B2.z, s2)];
-    if (S.ph === 'out' || S.ph === 'back') {
-      const A = S.ph === 'out' ? S.entry : S.spot, B2 = S.ph === 'out' ? S.spot : S.entry;
-      const D = Math.hypot(B2.x - A.x, B2.z - A.z), vw = walkSpeed(kind) * (S.fast ? 1.8 : 1);
+    if (alarm && S.ph !== 'back' && S.ph !== 'turn') { if (dlog.length < 50) dlog.push('alarm ' + leader.st + ' ' + leader.alert.toFixed(2)); S.prev = cap(b); S.ph = 'turn'; S.t = 0; S.fast = 1; }
+    if (S.ph === 'out' || S.ph === 'back' || S.ph === 'move') {
+      // walking: out of the water (floating -> wading -> walking), back into it, or a few steps on land
+      const A = S.ph === 'out' ? S.entry : S.ph === 'back' ? S.spot : S.from, B2 = S.ph === 'out' ? S.spot : S.ph === 'back' ? S.entry : S.to;
+      const D = Math.max(0.05, Math.hypot(B2.x - A.x, B2.z - A.z)), vw = walkSpeed(kind) * (S.fast ? 1.8 : 1);
       S.s = (S.s || 0) + vw * dt; const u = Math.min(1, S.s / D);
-      const [x, z] = fromTo(A, B2, u), yaw = Math.atan2(-(B2.z - A.z), B2.x - A.x);
+      const x = lerpN(A.x, B2.x, u), z = lerpN(A.z, B2.z, u), yawT = Math.atan2(-(B2.z - A.z), B2.x - A.x);
+      // the heading turns into the way first (no sideways sliding)
+      let dy = yawT - (S.yaw === undefined ? yawT : S.yaw); dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      S.yaw = (S.yaw === undefined ? yawT : S.yaw) + Math.max(-3 * dt, Math.min(3 * dt, dy));
       const wp = walkPose(kind, GP, S.s / walkSpeed(kind)).p; wp.onGround = 1;
-      // in the water at the edge the bird swims; out of it, it walks
-      const hh = H(x, z), wet2 = sm(0.0, -0.08, hh);
+      const hh = H(x, z), wet2 = sm(-0.015, SWIM + 0.02, hh);   // 1: afloat
       const sw = basePose(kind, 'swim'); paddleFeet(sw, S.s * 2, 1);
-      const pose = wet2 > 0.01 ? blend(normalize(b.sp, wp), normalize(b.sp, sw), wet2) : wp;
-      show(b, pose, x, Math.max(hh, 0) * (1 - wet2), z, yaw);
-      k.p.set(x, 0, z); k.yaw = yaw;
+      let pose = wet2 > 0.01 ? blend(normalize(b.sp, wp), normalize(b.sp, sw), wet2) : wp;
+      if (S.prev && S.t < 0.5) pose = blend(S.prev, normalize(b.sp, pose), sm(0, 0.5, S.t));
+      show(b, pose, x, lerpN(Math.max(hh, -0.2), 0, wet2), z, S.yaw);
+      k.p.set(x, 0, z); k.yaw = S.yaw;
+      // little rings round the legs while wading
+      if (hh < 0 && wet2 < 0.9) { S.rip = (S.rip || 0) - dt; if (S.rip < 0) { S.rip = 0.7 + R() * 0.5; env.ripple(x, z, 0.15); } }
       if (u >= 1) {
-        if (S.ph === 'out') { S.ph = 'stay'; S.t = 0; S.s = 0; S.actT = 0; }
+        if (S.ph === 'out') { S.ph = 'stay'; S.t = 0; S.s = 0; S.actT = 0; S.prev = cap(b); S.bl = 0; }
+        else if (S.ph === 'move') { S.spot.copy(S.to); S.ph = 'stay'; S.s = 0; S.actT = 0; S.act = S.night ? 'sleepSit' : 'idle'; S.prev = cap(b); S.bl = 0; S.yaw0 = S.yaw; }
         else { k.sh = null; k.v.set(0, 0, 0); k.act = 'swim'; k.actT = 3 + R() * 6; }
       }
       return;
     }
     if (S.ph === 'turn') {
       // turn round on the spot towards the water before walking back
-      const yaw0 = Math.atan2(-(S.spot.z - S.entry.z), S.spot.x - S.entry.x), yaw1 = yaw0 + Math.PI;
-      const u = sm(0, S.fast ? 0.5 : 1.0, S.t), yaw = yaw0 + (yaw1 - yaw0) * u;
-      const ph = S.t * 2, a = Math.sin(ph * 6.28) * 2;
+      const yaw0 = S.yawT0 === undefined ? (S.yawT0 = S.yaw === undefined ? S.yaw0 : S.yaw) : S.yawT0;
+      let d2 = Math.atan2(-(S.entry.z - S.spot.z), S.entry.x - S.spot.x) - yaw0; d2 = Math.atan2(Math.sin(d2), Math.cos(d2));
+      const dur = (S.fast ? 0.4 : 0.9) * (0.4 + Math.abs(d2) / Math.PI), u = sm(0, dur, S.t), yaw = yaw0 + d2 * u;
+      const a = Math.sin(S.t * 2 * 6.28) * 2;
       const p = basePose(kind, 'stand'); p.onGround = 1; p.feet = [[p.feet[0][0] + a, Math.max(0, a)], [p.feet[1][0] - a, Math.max(0, -a)]];
-      const pose = S.prev ? blend(S.prev, normalize(b.sp, p), sm(0, 0.3, S.t)) : p;
-      show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw);
-      if (u >= 1) { S.ph = 'back'; S.t = 0; S.s = 0; }
+      const pose = S.prev ? blend(S.prev, normalize(b.sp, p), sm(0, Math.min(0.6, dur), S.t)) : p;
+      show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw); S.yaw = yaw;
+      if (u >= 1) { S.ph = 'back'; S.t = 0; S.s = 0; S.prev = cap(b); S.yawT0 = undefined; }
       return;
     }
-    // stay: a chain of short activities on the sand, blended into each other
+    // stay: a chain of short activities on land (by day), or sleep (at night), blended into each other
     S.actT += dt;
-    if (S.actT > S.actDur) { S.prev = b.cur || null; S.act = pickAct(); S.actT = 0; S.actDur = 8 + R() * 10; S.bl = 0; }
-    if (S.t > S.stay) { S.prev = b.cur || null; S.ph = 'turn'; S.t = 0; return; }
-    const yaw = Math.atan2(-(S.spot.z - S.entry.z), S.spot.x - S.entry.x) + 0.6 * Math.sin(S.t * 0.05 + k.ph);
-    const r = ACTIONS[S.act].f(kind, GP, S.actT + k.ph * 3, ORIGIN);
+    if (S.actT > S.actDur) {
+      S.prev = cap(b); S.actT = 0; S.bl = 0;
+      if (S.night) { S.act = R() < 0.7 ? S.act : (S.act === 'sleepSit' ? 'sleepLeg' : 'sleepSit'); S.actDur = 120 + R() * 280; if (R() < 0.15) S.act = 'shuffle'; }
+      else { S.act = pickAct(); S.actDur = 8 + R() * 10; }
+      if (S.act === 'shuffle') {
+        // a few steps to a new place close by, clear of the others
+        let to = null;
+        for (let tr = 0; tr < 12 && !to; tr++) {
+          const a2 = R() * 6.283, r2 = 0.4 + R() * 0.7, q2 = new V(S.spot.x + Math.cos(a2) * r2, 0, S.spot.z + Math.sin(a2) * r2);
+          if (okGround(q2, env.avoid) && ducks.every((o) => o === k || !o.sh || Math.hypot(o.sh.spot.x - q2.x, o.sh.spot.z - q2.z) > 0.55)) { q2.y = H(q2.x, q2.z); to = q2; }
+        }
+        if (to) { S.ph = 'move'; S.from = S.spot.clone(); S.to = to; S.s = 0; S.t = 0; S.yaw = S.yaw === undefined ? S.yaw0 : S.yaw; return; }
+        S.act = S.night ? 'sleepSit' : 'idle';
+      }
+    }
+    const sway = S.night ? 0 : 0.6 * Math.sin(S.t * 0.05 + k.ph);
+    const yaw = S.yaw0 + sway; S.yaw = yaw;
+    const id = S.act === 'sleepSit' ? 'sit' : S.act === 'sleepLeg' ? 'oneleg' : ACTIONS[S.act] ? S.act : 'idle';
+    const r = ACTIONS[id].f(kind, GP, S.actT + k.ph * 3, ORIGIN);
     let pose = r.p; pose.onGround = 1;
+    if (S.night) tuckPose(pose, sm(0.5, 3.5, S.actT) * (k.wakeA === undefined ? 1 : k.wakeA), k.tuckSide);
     if (S.prev && S.bl < 1) { S.bl = Math.min(1, S.bl + dt / 0.8); pose = blend(S.prev, normalize(b.sp, pose), sm(0, 1, S.bl)); }
     show(b, pose, S.spot.x, S.spot.y, S.spot.z, yaw);
-    S.prev2 = b.cur;
+  }
+  // in the rain: into the reeds — a place among the stems (not the thickest) in water deep enough to float,
+  // the island's reeds first
+  function shelterSpot(from, cam) {
+    let best = null, bs = 1e9;
+    const beds = world.reedBeds || [];
+    for (let tr = 0; tr < 300 && beds.length; tr++) {
+      const bd = beds[Math.floor(R() * beds.length)], a = R() * 6.283, r = bd[2] * (0.2 + R() * 0.5);
+      const x = bd[0] + Math.cos(a) * r, z = bd[1] + Math.sin(a) * r, h = H(x, z);
+      if (h > -0.16 || h < -0.65) continue;
+      const d = Math.hypot(x - from.x, z - from.z); if (d > 130) continue;
+      if (cam && Math.hypot(x - cam.x, z - cam.z) < 10) continue;
+      const sc = d - (isleNear(x, z) ? 30 : 0) + R() * 8;
+      if (sc < bs) { bs = sc; best = new V(x, 0, z); best.kind = 'reedIn'; }
+    }
+    return best;
+  }
+  // at the night place on land: the flock walks out and settles side by side
+  function landNight(cam, avoid) {
+    const lr = leader.landRoost; if (!lr || leader.rainMode) return false;
+    const tw = leader.p;
+    const s0 = shoreSpot(lr.c, cam, 0.5, { night: true, grass: lr.isle && !lr.bar, rr: 5, avoid, toward: tw }) || shoreSpot(leader.p, cam, 2, { night: true, rr: 14, avoid, toward: tw }) || shoreSpot(leader.p, cam, 2, { rr: 14, avoid, toward: tw });
+    if (!s0) return false;
+    return startVisit(s0, true, avoid);
+  }
+  function goRoost(cam, rainy, avoid) {
+    const L = leader; L.landRoost = null;
+    if (rainy) { const s = shelterSpot(L.p, cam); if (s) { go(s, 'roost'); return; } }
+    const ca = U.uCampA.value, ok = (r) => (!cam || Math.hypot(r.c.x - cam.x, r.c.z - cam.z) > 14) && Math.hypot(ca.x - r.c.x, ca.y - r.c.z) > 12 && Math.hypot(ca.z - r.c.x, ca.w - r.c.z) > 12 && (!avoid || avoid.every((q2) => Math.hypot(q2.x - r.c.x, q2.z - r.c.z) > 4));
+    let best = null, bs = 1e9;
+    for (const r of roosts) { if (!ok(r)) continue; const sc = r.w.distanceTo(L.p) - (r.isle ? (r.bar ? 40 : 70) : 0) + R() * 25;   // the island near the grass first, its bar next if (sc < bs) { bs = sc; best = r; } }
+    if (best && best.w.distanceTo(L.p) < 220) {
+      const w = best.w.clone(); w.kind = 'land'; w.land = best; L.landRoost = best;
+      if (w.distanceTo(L.p) > 35 && !anyAshore() && !rainy) { startFlight(w); L.afterFly = w; return; }
+      go(w, 'roost'); return;
+    }
+    go(pickSpot(L.p, { night: true, cam, near: true }), 'roost');
   }
 
   function update(dt, t, env) {
@@ -433,8 +581,34 @@ export function createDucks(world, Q, scene) {
     let wantNight;
     if (env.el === undefined) wantNight = env.night > 0.6;
     else { const el = env.el, rising = prevEl !== null && el > prevEl; prevEl = el; wantNight = night ? !(rising && el > -5) : (!rising && el < 3); }
-    if (wantNight && !night) { night = true; L.napped = false; for (const k of ducks) if (k.sh && k.sh.ph === 'stay') { k.sh.ph = 'turn'; k.sh.t = 0; } if (L.st !== 'flee' && L.st !== 'fly') go(pickSpot(L.p, { night: true, cam, near: true }), 'roost'); }
-    if (!wantNight && night) { night = false; if (L.st === 'sleep' || L.st === 'roost') { L.st = 'wake'; L.stT = 25 + R() * 40; } }
+    const avoid = env.avoid || null;
+    const rainy = (env.rain || 0) > 0.35 || (env.storm || 0) > 0.3, dryNow = (env.rain || 0) < 0.15 && (env.storm || 0) < 0.15;
+    if (wantNight && !night) {
+      night = true; L.napped = false;
+      // the day's walk on the shore ends; the flock goes to its night place
+      if (L.st === 'shore') { recall(false); L.st = 'linger'; L.stT = 1e9; }
+      if (L.st !== 'flee' && L.st !== 'fly') goRoost(cam, L.rainMode, avoid);
+    }
+    if (!wantNight && night) {
+      night = false; L.dayT = 400; L.shoreAcc = 60; L.shoreCd = 60 + R() * 120;
+      // morning: off the land and back into the water, each bird in its own time
+      for (const k of ducks) if (k.sh && k.sh.night) k.sh.wakeAt = 5 + R() * 40;
+      if (L.st === 'sleep' || L.st === 'roost') { L.st = 'wake'; L.stT = 45 + R() * 40; }
+    }
+    for (const k of ducks) if (k.sh && k.sh.wakeAt !== undefined && (k.sh.wakeAt -= dt) < 0 && k.sh.ph === 'stay') { k.sh.wakeAt = undefined; k.sh.prev = cap(birds[ducks.indexOf(k)]); k.sh.ph = 'turn'; k.sh.t = 0; }
+    // rain and thunderstorms: into the reeds (from the shore too); when it is over, back to the usual day
+    if (rainy && !L.rainMode) {
+      L.rainMode = true;
+      if (anyAshore()) recall(false);
+      if (L.st !== 'flee' && L.st !== 'fly') {
+        if (night) goRoost(cam, true, avoid);
+        else { const sh = shelterSpot(L.p, cam); if (sh) go(sh, 'shelter'); }
+      }
+    }
+    if (dryNow && L.rainMode) { L.rainMode = false; if (!night && (L.st === 'hide' || L.st === 'shelter')) { L.st = 'linger'; L.stT = 20 + R() * 40; L.home.copy(L.p); L.tgt.copy(L.p); } }
+    // the day's share on the shore
+    if (L.dayT === undefined) { L.dayT = 400; L.shoreAcc = 60; }
+    if (!night) { L.dayT += dt; if (ducks.some((k) => k.sh && !k.sh.night && k.sh.ph !== 'go')) L.shoreAcc += dt; }
     L.wary = Math.max(0, L.wary - dt);
     // alarm: swim off when the player comes closer than 4-5 m (3 m if he crouches or stands still); wakes a sleeping flock
     const fleeR = env.calm ? 3 : 4 + (N.n2(t * 0.02, 5.5) * 0.5 + 0.5);
@@ -463,6 +637,8 @@ export function createDucks(world, Q, scene) {
         for (const k of ducks) if (k.fly) { k.fly = null; k.p.copy(L.flyTgt); }
         const c = new V(); for (const k of ducks) c.add(k.p); c.multiplyScalar(1 / n);
         L.p.copy(c); L.tgt.copy(c); L.home.copy(c); L.trail.length = 0; L.st = 'linger'; L.stT = 80 + R() * 160; L.visits.push([t, c.x, c.z]);
+        // flown to the night place: the last metres on the water, then out onto the land
+        if (L.afterFly) { const w = L.afterFly; L.afterFly = null; if (night && L.landRoost) { go(w, 'roost'); L.landRoost = w.land; } }
       }
     } else if (L.st === 'flee') {
       moving = d > 1; lsp = 0.95;
@@ -472,19 +648,35 @@ export function createDucks(world, Q, scene) {
         // settle down warily where they are (at night: wait 1-2 min, then go back to sleep)
         else { L.st = 'linger'; L.stT = night ? 60 + R() * 60 : 30 + R() * 40; L.home.copy(L.p); L.tgt.copy(L.p); }
       }
-    } else if (L.st === 'travel' || L.st === 'roost') {
-      moving = d > 1.2; lsp = (L.st === 'roost' ? 0.45 : 0.32) * (0.8 + 0.4 * (N.n2(t * 0.05 + L.ph, 3.1) * 0.5 + 0.5));
+    } else if (L.st === 'shore') {
+      // part of the flock is on land; the rest potters about at the water's edge
+      moving = d > 0.8; lsp = 0.15;
+      if ((L.stT < 0 || alertNow || L.rainMode) && !L.recalled) { L.recalled = true; recall(alertNow); }
+      if (!anyAshore()) { L.recalled = false; L.st = 'linger'; L.stT = 30 + R() * 60; L.home.copy(L.p); L.tgt.copy(L.p); L.shoreCd = 60 + R() * 90; }
+    } else if (L.st === 'hide') {
+      // sitting out the rain among the reeds
+      moving = false;
+    } else if (L.st === 'travel' || L.st === 'roost' || L.st === 'shelter') {
+      moving = d > 1.2; lsp = (L.st === 'travel' ? 0.32 : 0.45) * (0.8 + 0.4 * (N.n2(t * 0.05 + L.ph, 3.1) * 0.5 + 0.5));
       if (alertNow) lsp *= 0.6;
-      if (!moving) { if (L.st === 'roost') { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.side = L.tgtSide; } else { L.st = 'linger'; L.stT = 80 + R() * 160; L.home.copy(L.p); if (L.toBeach) { L.toBeach = false; L.shoreT = 4 + R() * 6; } } L.visits.push([t, L.p.x, L.p.z]); }
+      if (!moving) {
+        if (L.st === 'roost') {
+          L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.side = L.tgtSide; L.roostP.land = L.landRoost;
+          landNight(cam, avoid);
+        } else if (L.st === 'shelter') { L.st = 'hide'; L.home.copy(L.p); }
+        else { L.st = 'linger'; L.stT = 80 + R() * 160; L.home.copy(L.p); if (L.toBeach) { L.toBeach = false; L.shoreCd = 3 + R() * 5; } }
+        L.visits.push([t, L.p.x, L.p.z]);
+      }
       // full dark and still far from the roost: settle at the nearest shore instead
-      if (L.st === 'roost' && env.night > 0.9 && d > 25 && !L.napped) { L.napped = true; const c = shoreNear(L.p, 25); if (c) go(c, 'roost'); }
+      if (L.st === 'roost' && env.night > 0.9 && d > 25 && !L.napped && !L.landRoost) { L.napped = true; const c = shoreNear(L.p, 25); if (c) { go(c, 'roost'); L.landRoost = null; } }
       // no progress for a long time (blocked) -> another place; going to roost: close enough is good enough
       L.prog += dt; L.roostT = L.st === 'roost' ? (L.roostT || 0) + dt : 0;
-      if (L.st === 'roost' && (L.roostT > 150 || (env.night > 0.95 && L.roostT > 40 && d > 15)) && !L.napped) { L.napped = true; const c = shoreNear(L.p, 20); if (c) go(c, 'roost'); else { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.p.clone(); } }
+      if (L.st === 'roost' && (L.roostT > (L.landRoost ? 400 : 150) || (!L.landRoost && env.night > 0.95 && L.roostT > 40 && d > 15)) && !L.napped) { L.napped = true; L.landRoost = null; const c = shoreNear(L.p, 20); if (c) go(c, 'roost'); else { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.p.clone(); } }
       if (L.prog > (L.st === 'roost' ? 20 : 40)) {
         if (L.p.distanceTo(L.progP) < 4) {
-          if (L.st === 'roost' && (d < 8 || L.napped)) { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.p.clone(); L.roostP.kind = L.tgtKind; }
-          else go(pickSpot(L.p, { night, cam }), L.st);
+          if (L.st === 'roost' && (d < (L.landRoost ? 14 : 8) || L.napped)) { L.st = 'sleep'; L.home.copy(L.p); L.roostP = L.tgt.clone(); L.roostP.kind = L.tgtKind; L.roostP.land = L.landRoost; landNight(cam, avoid); }
+          else if (L.st === 'shelter') { L.st = 'hide'; L.home.copy(L.p); }
+          else { go(pickSpot(L.p, { night, cam }), L.st); L.landRoost = null; }
         }
         L.prog = 0; L.progP.copy(L.p);
       }
@@ -498,9 +690,16 @@ export function createDucks(world, Q, scene) {
       if (L.stT < 0 && !alertNow && night) {
         // back to sleep: the same place if the player has gone, else the other side of the bar or another backwater
         const rp = L.roostP, far = (q) => !cam || Math.hypot(q.x - cam.x, q.z - cam.z) > 12;
-        let nt = rp && far(rp) ? rp : null;
-        if (!nt && rp && rp.kind === 'bar') { const alt = barRoost(-rp.side); if (alt && far(alt)) nt = alt; }
-        go(nt || pickSpot(L.p, { night: true, cam }), 'roost');
+        if (L.rainMode || !rp) goRoost(cam, L.rainMode, avoid);
+        else if (rp.land && far(rp.land.c) && far(rp)) { go(rp, 'roost'); L.landRoost = rp.land; }
+        else if (rp.land) goRoost(cam, false, avoid);
+        else {
+          let nt = far(rp) ? rp : null;
+          if (!nt && rp.kind === 'bar') { const alt = barRoost(-rp.side); if (alt && far(alt)) nt = alt; }
+          go(nt || pickSpot(L.p, { night: true, cam }), 'roost'); L.landRoost = null;
+        }
+      } else if (L.stT < 0 && !alertNow && L.rainMode) {
+        const sh = shelterSpot(L.p, cam); if (sh) go(sh, 'shelter'); else L.stT = 20;
       } else if (L.stT < 0 && !alertNow) {
         if (anyAshore()) { for (const k of ducks) if (k.sh && k.sh.ph === 'stay') { k.sh.ph = 'turn'; k.sh.t = 0; } L.stT = 5; }
         else {
@@ -508,22 +707,31 @@ export function createDucks(world, Q, scene) {
           if (!night && f.distanceTo(L.p) > 35 && R() < 0.75) startFlight(f); else go(f, 'travel');
         }
       }
-      // going ashore now and then while lingering by day
-      L.shoreT = (L.shoreT === undefined ? 30 + R() * 60 : L.shoreT) - dt;
-      if (L.shoreT < 0 && !night && !alertNow && L.stT > 40 && !anyAshore()) {
-        L.shoreT = 90 + R() * 150;
-        if (R() < 0.7 && !sendAshore(cam)) {
-          // no gentle bank here: now and then swim over to the nearest beach and go ashore there
-          let best = null, bd = 70;
-          for (const b of beaches) { const dd = b.distanceTo(L.p); if (dd < bd && (!cam || Math.hypot(b.x - cam.x, b.z - cam.z) > 14)) { bd = dd; best = b; } }
-          if (best && R() < 0.6) { go(best, 'travel'); L.toBeach = true; }
+      // going ashore by day: about a fifth of the daylight, mostly the island's shores; when there is no gentle
+      // shore at hand, the flock first swims over to one
+      L.shoreCd = (L.shoreCd === undefined ? 40 + R() * 60 : L.shoreCd) - dt;
+      if (L.shoreCd < 0 && !night && !L.rainMode && !alertNow && !anyAshore() && L.shoreAcc + 40 < 0.2 * L.dayT) {
+        L.shoreCd = 25 + R() * 20;
+        const s0 = shoreSpot(L.home, cam, 2, { avoid, toward: L.p });
+        if (s0 && (isleNear(s0.spot.x, s0.spot.z) || R() < 0.6) && startVisit(s0, false, avoid)) {
+          L.st = 'shore'; L.stT = 60 + R() * 120; L.recalled = false;
+          const w = s0.entry.clone().addScaledVector(s0.dir, -1.2); if (H(w.x, w.z) < -0.2) L.tgt.copy(w); else L.tgt.copy(L.p);
+        } else {
+          let best = null, bs = 1e9;
+          for (const b2 of beaches) {
+            const dd = b2.w.distanceTo(L.p); if (dd > 110 || (cam && Math.hypot(b2.w.x - cam.x, b2.w.z - cam.z) < 14)) continue;
+            const sc = dd - (b2.isle ? 40 : 0); if (sc < bs) { bs = sc; best = b2; }
+          }
+          if (best) { go(best.w, 'travel'); L.toBeach = true; }
         }
       }
     } else if (L.st === 'wake') {
-      if (L.stT < 0) go(pickSpot(L.p, { cam }), 'travel');
+      if (L.stT < 0 && !anyAshore()) go(pickSpot(L.p, { cam }), 'travel');
     }
     // the player walking up to where the flock is heading: pick another place
-    if (cam && (L.st === 'travel' || L.st === 'roost') && Math.hypot(L.tgt.x - cam.x, L.tgt.z - cam.z) < (L.st === 'roost' ? 9 : 6)) go(pickSpot(L.p, { night: L.st === 'roost', cam }), L.st);
+    if (cam && (L.st === 'travel' || L.st === 'roost' || L.st === 'shelter') && Math.hypot(L.tgt.x - cam.x, L.tgt.z - cam.z) < (L.st === 'travel' ? 6 : 9)) {
+      if (L.st === 'roost') goRoost(cam, L.rainMode, avoid); else if (L.st === 'shelter') { const sh = shelterSpot(L.p, cam); if (sh) go(sh, 'shelter'); } else go(pickSpot(L.p, { cam }), 'travel');
+    }
     // ---- steering around land: probe ahead and turn to the first free direction
     if (moving && d > 1e-3) {
       tv.normalize(); const a0 = Math.atan2(tv.z, tv.x); let ok = null;
@@ -543,27 +751,27 @@ export function createDucks(world, Q, scene) {
     // rare quiet quacks by day
     L.quackT -= dt;
     if (L.quackT < 0) { L.quackT = 90 + R() * 240; if (!night && L.st !== 'sleep' && env.quack) env.quack(L.p.x, L.p.z, 2 + Math.floor(R() * 3), 0.6); }
-    const sleeping = L.st === 'sleep', fleeing = L.st === 'flee', alert = L.alert;
+    const sleeping = L.st === 'sleep', fleeing = L.st === 'flee', alert = L.alert, rest = sleeping || L.st === 'hide';
     const side = new V(-leader.dir.z, 0, leader.dir.x);
     // look direction toward the player (alert heads turn to him now and then)
     for (let i = 0; i < n; i++) {
       const k = ducks[i];
       // in the air, or on the shore: own motion, not the flock's swimming
       if (k.fly && k.fly.ph !== 'spread') { flyStep(k, i, dt, t, env); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
-      if (k.sh && k.sh.ph !== 'go') { shoreStep(k, i, dt, t, env, fleeing || alert > 0.6 || night); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
+      if (k.sh && k.sh.ph !== 'go') { shoreStep(k, i, dt, t, env, fleeing || alert > 0.6); if (i < 6) U.uDuck.value[i].set(0, 0, 0, 0); continue; }
       // personal place in the group: a slowly wandering offset around the leader, sometimes a straggler drifts off;
       // alert or fleeing birds bunch up, sleeping ones lie close together
       k.offTime -= dt;
       if (k.offTime <= 0) {
-        if (sleeping) { const a = R() * 6.28, r = 0.35 + R() * 0.25 * n; k.stray = 0; k.offT.set(Math.cos(a) * r, 0, Math.sin(a) * r); k.offTime = 40 + R() * 60; }
+        if (rest) { const a = R() * 6.28, r = 0.35 + R() * 0.25 * n; k.stray = 0; k.offT.set(Math.cos(a) * r, 0, Math.sin(a) * r); k.offTime = 40 + R() * 60; }
         else if (alert > 0.5 || fleeing) { k.stray = 0; k.offT.set((R() - 0.5) * 1.4, 0, -0.3 - R() * (0.4 + i * 0.25)); k.offTime = 4 + R() * 5; }
         else if (!night && R() < 0.22) { k.stray = 1; k.offT.set((R() < 0.5 ? -1 : 1) * (2.2 + R() * 2), 0, -(R() * 2.5)); k.offTime = 10 + R() * 12; }
         else { k.stray = 0; k.offT.set((R() - 0.5) * 2.2, 0, -0.4 - R() * (0.6 + i * 0.35)); k.offTime = 6 + R() * 10; }
       }
       if ((alert > 0.5 || fleeing) && k.stray) { k.stray = 0; k.offTime = 0; }
       k.off.lerp(k.offT, Math.min(1, dt * (fleeing ? 0.6 : 0.15)));
-      let goal = sleeping ? leader.home.clone().add(k.off) : leader.p.clone().addScaledVector(side, k.off.x).addScaledVector(leader.dir, k.off.z);
-      if (i === 0 && n > 1 && !sleeping) goal.lerp(leader.p, 0.6);
+      let goal = rest ? leader.home.clone().add(k.off) : leader.p.clone().addScaledVector(side, k.off.x).addScaledVector(leader.dir, k.off.z);
+      if (i === 0 && n > 1 && !rest) goal.lerp(leader.p, 0.6);
       if (k.fly) goal = k.fly.spreadP.clone(); else if (k.sh) goal = k.sh.entry.clone(); else if (leader.st === 'fly' && k.landP) goal = k.landP.clone();
       // cut off from the goal by land: head for the furthest point of the leader's trail that is in plain sight
       k.viaT -= dt;
@@ -571,7 +779,7 @@ export function createDucks(world, Q, scene) {
         k.viaT = 0.5 + R() * 0.3; k.via = null;
         const gx = goal.x - k.p.x, gz = goal.z - k.p.z, gd = Math.hypot(gx, gz);
         if (gd > 2.5 && !k.sh && !clear(k.p.x, k.p.z, gx / gd, gz / gd, gd)) {
-          field(sleeping ? leader.home : leader.p, t); k.via = wayOut(k.p);
+          field(rest ? leader.home : leader.p, t); k.via = wayOut(k.p);
         }
       }
       if (k.via) goal = k.via.clone();
@@ -580,14 +788,15 @@ export function createDucks(world, Q, scene) {
       const dist = des.length();
       const catchUp = dist > 1.5 ? (fleeing ? 2.2 : 1.6) : 1;
       k.sp = 0.85 + 0.3 * N.n2(t * 0.08 + k.ph, 7.7);
-      const vmax = fleeing ? 1.25 : sleeping ? 0.08 : 0.55;
-      let want = Math.min(vmax, dist * (sleeping ? 0.15 : 0.35)) * k.sp * catchUp;
+      const kr = rest && !k.sh;                       // a duck on its way ashore does not dawdle
+      const vmax = fleeing ? 1.25 : kr ? 0.08 : 0.55;
+      let want = Math.min(vmax, dist * (kr ? 0.15 : 0.35)) * k.sp * catchUp;
       if (k.act === 'upend' || k.act === 'dabble') want *= 0.1;
       if (dist > 1e-3) des.multiplyScalar(want / dist); else des.set(0, 0, 0);
       des.addScaledVector(leader.v, dist < 1.5 ? 0.6 : 0.2);
       // a duck the player has walked right up to shies away at once, without waiting for the flock
       if (env.cam) { const ex = k.p.x - env.cam.x, ez = k.p.z - env.cam.z, ed = Math.hypot(ex, ez); if (ed < 4.5 && ed > 1e-3) { const f = (4.5 - ed) / 4.5 * 1.4; des.x += ex / ed * f; des.z += ez / ed * f; } }
-      const sep = sleeping ? 0.38 : 0.55;
+      const sep = rest ? 0.38 : 0.55;
       for (let j = 0; j < n; j++) {
         if (j === i) continue; const o = ducks[j], dx = k.p.x - o.p.x, dz = k.p.z - o.p.z, dd = Math.hypot(dx, dz);
         if (dd < sep && dd > 1e-4) { const f = (sep - dd) / sep * 0.5; des.x += dx / dd * f; des.z += dz / dd * f; }
@@ -611,9 +820,9 @@ export function createDucks(world, Q, scene) {
         if (!moved) k.v.multiplyScalar(0.5);
       }
       // heading turns smoothly toward the motion (a sleeping bird turns very slowly)
-      if (spd > (sleeping ? 0.02 : 0.04)) {
+      if (spd > (kr ? 0.02 : 0.04)) {
         const ty = Math.atan2(-k.v.z, k.v.x); let dy = ty - k.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-        const tr = (fleeing ? 2.2 : sleeping ? 0.15 : 1.1) * dt;
+        const tr = (fleeing ? 2.2 : kr ? 0.15 : 1.1) * dt;
         k.yaw += Math.max(-tr, Math.min(tr, dy));
       }
       if (k.fly) {
@@ -642,11 +851,11 @@ export function createDucks(world, Q, scene) {
       if (k.sh && k.sh.ph === 'go') {
         k.sh.t += dt;
         if (Math.hypot(k.sh.entry.x - k.p.x, k.sh.entry.z - k.p.z) < 0.4) { k.sh.ph = 'out'; k.sh.t = 0; k.sh.s = 0; }
-        else if (k.sh.t > 40 || fleeing) k.sh = null;
+        else if (k.sh.t > 40 || fleeing) { if (dlog.length < 50) dlog.push('go timeout ' + leader.st); k.sh = null; }
       }
       // activities: look around, preen, dabble, tail-up feeding (not when alert, fleeing or asleep)
       k.actT -= dt;
-      const busy = alert > 0.4 || fleeing || sleeping || night;
+      const busy = alert > 0.4 || fleeing || rest || night;
       if (k.act === 'swim' && k.actT <= 0 && !busy) {
         const r = R(), calm = spd < 0.26;
         if (r < 0.3 && calm) { k.act = 'upend'; k.actDur = 2 + R() * 2; env.ripple(k.p.x + Math.cos(k.yaw) * 0.15, k.p.z - Math.sin(k.yaw) * 0.15, 0.25); }
@@ -716,5 +925,5 @@ export function createDucks(world, Q, scene) {
     for (const b of birds) { b.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(b.root); }
     for (const v of U.uDuck.value) v.set(0, 0, 0, 0);
   }
-  return { meshes, birds, debug: { fly: (x, z) => startFlight(new V(x, 0, z)), ashore: (x, z) => { if (x !== undefined) leader.home.set(x, 0, z); return sendAshore(null); }, beaches } , update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
+  return { meshes, birds, debug: { dlog, fly: (x, z) => startFlight(new V(x, 0, z)), landNight, beaches, roosts, shoreSpot, startVisit, goRoost, shelterSpot, isleNear } , update, dispose, pos: () => leader.p, dir: () => leader.dir, list: () => ducks, leader, get state() { return leader.st; } };
 }

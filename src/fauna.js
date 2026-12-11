@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { rng } from './noise.js';
-import { createGull, flockWingGeo } from './gull.js';
+import { flockWingGeo } from './gull.js';
 
 const V = THREE.Vector3;
 const _m = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
@@ -66,10 +66,7 @@ export function createFauna(world, Q, scene) {
   const bg = flockWingGeo();
   const birdMat = new THREE.MeshBasicMaterial({ color: '#25242a', side: THREE.DoubleSide });
   const birds = new THREE.InstancedMesh(bg, birdMat, NBird * 2); birds.frustumCulled = false; group.add(birds);
-  // a lone gull gliding low along the river now and then
-  // gulls circling over the river (real gull model)
-  const gulls = [0, 1].map((i) => { const gm = createGull(1); group.add(gm.root); return { gm, ph: R() * 6, cx: (i ? -60 : 50) + R() * 30, r: 22 + R() * 18, h: 12 + R() * 10, w: (i ? -1 : 1) * (0.16 + R() * 0.06), a: R() * 6.28, fl: 0, flT: 3 + R() * 6, wing: R() * 6 }; });
-  let gullT = 20 + R() * 30, gullDir = 1;
+  // (the gulls themselves live in gulls.js)
   const bd = Array.from({ length: NBird }, (_, i) => ({ off: new V((R() - 0.5) * 26, (R() - 0.5) * 8, (R() - 0.5) * 26), ph: R() * 10, p: new V(), prev: new V() }));
 
   // ---------- fish ----------
@@ -214,22 +211,6 @@ export function createFauna(world, Q, scene) {
       setWing(birds, i * 2, b.p, yaw, 0, 1, flap, s); setWing(birds, i * 2 + 1, b.p, yaw, 0, -1, flap, s);
     }
     birds.instanceMatrix.needsUpdate = true;
-    // gulls: soaring circles that drift along the river, bursts of flapping, banking in turns
-    for (const g of gulls) {
-      g.a += g.w * dt; g.cx += Math.sin(t * 0.02 + g.ph) * dt * 1.5;
-      g.flT -= dt; if (g.flT < 0) { g.fl = g.fl > 0.5 ? 0 : 1; g.flT = g.fl ? 1.5 + R() * 2.5 : 5 + R() * 9; }
-      g.flW = (g.flW || 0) + ((g.fl ? 1 : 0) - (g.flW || 0)) * Math.min(1, dt * 2);
-      g.wing += dt * 2 * Math.PI * 2.6 * (0.3 + 0.7 * g.flW);
-      const cz = mz(g.cx), x = g.cx + Math.cos(g.a) * g.r, z = cz + Math.sin(g.a) * g.r * 0.7, y = g.h + Math.sin(g.a * 2 + g.ph) * 2;
-      const vx = -Math.sin(g.a) * g.r * g.w, vz = Math.cos(g.a) * g.r * 0.7 * g.w;
-      const show = env.birds > 0.3;
-      g.gm.root.visible = show;
-      g.gm.root.position.set(x, y, z);
-      const bank = -Math.sign(g.w) * 0.35;
-      g.gm.root.rotation.set(0, Math.atan2(-vz, vx), 0, 'YXZ'); g.gm.root.rotateX(bank);
-      if (show && cam && g.gm.root.position.distanceToSquared(cam) < 250 * 250) g.gm.animate(g.wing, g.flW, bank);
-    }
-
     // fish
     if (jump) {
       jump.t += dt / 0.85; const u = jump.t;
@@ -251,11 +232,11 @@ export function createFauna(world, Q, scene) {
       }
     }
   }
-  function dispose() { gulls.forEach((g) => g.gm.dispose()); group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } }); scene.remove(group); }
+  function dispose() { group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } }); scene.remove(group); }
   function nearest(cam) {
     let best = 1e9, bp = null;
     for (let i = 0; i < ND; i++) { if (df[i].s < 0.5) continue; const d = df[i].p.distanceTo(cam); if (d < best) { best = d; bp = df[i].p; } }
     return { d: best, p: bp };
   }
-  return { update, dispose, nearest, fish, fishTail, gulls };
+  return { update, dispose, nearest, fish, fishTail };
 }

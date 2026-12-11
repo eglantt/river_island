@@ -1175,7 +1175,7 @@ export function buildWorld(seed, Q) {
   // reeds along all shores (island + near banks)
   sec(8);
   const spawn0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
-  const reedPts = [], reedClusters = [];
+  const reedPts = [], reedClusters = [], reedBeds = [];  // reedBeds: [x, z, r] places among the stems (for the ducks in the rain)
   {
     // clump centres: island shoreline and both river banks
     for (let t = 0; t < 4000 && reedClusters.length < 26; t++) {
@@ -1222,6 +1222,8 @@ export function buildWorld(seed, Q) {
       cand.sort((p, q) => q[1] - p[1]);
       const arcs = [];
       for (const [i] of cand) { if (arcs.every((j) => Math.min(Math.abs(i - j), NA - Math.abs(i - j)) > 14)) arcs.push(i); if (arcs.length >= 3) break; }
+      // the island's reed arcs as beds: points across the band, every few degrees along it
+      for (const i of arcs) for (let k = -3; k <= 3; k++) { const bd = bands[((i + k) % NA + NA) % NA]; if (!bd) continue; const ang = (i + k) / NA * Math.PI * 2, dd = (bd[0] + bd[1]) / 2; reedBeds.push([Math.cos(ang) * dd, zc0 + Math.sin(ang) * dd, Math.max(1, (bd[1] - bd[0]) / 2)]); }
       if (arcs.length) meshes.reedIsle = instanced(g, reedMat, Q.reedIsle * arcs.length, (d) => {
         for (let t = 0; t < 40; t++) {
           const i = arcs[Math.floor(R() * arcs.length)], off = (R() + R() + R() - 1.5) * 4.2, fi = i + off, ang = fi / NA * Math.PI * 2, bd = bands[((Math.round(fi) % NA) + NA) % NA];
@@ -1237,6 +1239,8 @@ export function buildWorld(seed, Q) {
       });
     }
     if (walls.length) meshes.reedWalls = instanced(g, reedMat, Q.reedWall, placeWall);
+    for (const w0 of walls) for (let u = -w0[2] / 2; u <= w0[2] / 2; u += 3) { const x = w0[0] + u; reedBeds.push([x, mz(x) + w0[1] * (hwAt(x) - 1.5), 2]); }
+    for (const c of reedClusters) reedBeds.push([c[0], c[1], c[2] * 0.6]);
     // brown panicles on part of the stems
     {
       const pg = bladeGeo(0.08, 5, C('#a2a85a'), C('#3e5a2a'), 0.25), P = pg.attributes.position, cols = pg.attributes.color;
@@ -1694,7 +1698,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, spawn, onIsland };
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, spawn, onIsland };
 }
 
 export function disposeGroup(g) {

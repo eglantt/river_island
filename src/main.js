@@ -14,10 +14,11 @@ import { createFauna } from './fauna.js';
 import { createAudio, testThunder, testCrackle, testFrogs, testMix } from './audio.js';
 import { createCamp } from './camp.js';
 import { createDucks } from './ducks.js';
+import { createGulls } from './gulls.js';
 import { createSnakes } from './snakes.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.53 alpha';
+const VERSION = '0.0.54 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -70,7 +71,7 @@ const wn = new THREE.DataTexture(waterNormalData(256), 256, 256, THREE.RGBAForma
 wn.wrapS = wn.wrapT = THREE.RepeatWrapping; wn.magFilter = THREE.LinearFilter; wn.minFilter = THREE.LinearMipmapLinearFilter; wn.generateMipmaps = true; wn.needsUpdate = true; U.tWaterN.value = wn;
 
 let tierKey = S.quality === 'auto' ? (coarse ? 'med' : 'high') : S.quality, Q = tier(tierKey);
-let world = null, fauna = null, ducks = null, snakes = null, camp = null, composer = null, bloom = null;
+let world = null, fauna = null, ducks = null, gulls = null, snakes = null, camp = null, composer = null, bloom = null;
 const audio = createAudio();
 
 function applyRenderQuality() {
@@ -99,7 +100,7 @@ function applyRenderQuality() {
 const P = { pos: new THREE.Vector3(), yaw: Math.PI / 2, pitch: 0.02, eye: 1.65, bob: 0, vy: 0, jy: 0, squat: 0, gy: 0, lastStep: 0, crouch: 0 };
 let curve = null, flyU = 0;
 function build() {
-  if (world) { scene.remove(world.group); disposeGroup(world.group); world.disposeExtra(); fauna.dispose(); ducks.dispose(); snakes.dispose(); camp.dispose(); }
+  if (world) { scene.remove(world.group); disposeGroup(world.group); world.disposeExtra(); fauna.dispose(); ducks.dispose(); gulls.dispose(); snakes.dispose(); camp.dispose(); }
   world = buildWorld(S.seed, Q); world.bakeImpostors(renderer); scene.add(world.group);
   { // frogs live at the lily pads and in the reeds near the island
     const pts = [], m4 = new THREE.Matrix4(), pads = world.meshes.pads;
@@ -108,7 +109,7 @@ function build() {
     for (let i = 0; i < rp.length && pts.length < 7; i += 3) pts.push([rp[i].x, rp[i].z]);
     audio.setFrogs(pts);
   }
-  fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); snakes = createSnakes(world, Q, scene);
+  fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); gulls = createGulls(world, Q, scene); snakes = createSnakes(world, Q, scene);
   if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
   U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
@@ -518,7 +519,9 @@ function frame(now) {
   // ducks, like the snakes, notice only the walking player
   // standing still for a moment or crouching lets the ducks come a little closer
   { const mv = Math.hypot(P.pos.x - duckLast.x, P.pos.z - duckLast.z); duckLast.copy(P.pos); duckStill = mv < dt * 0.25 ? duckStill + dt : 0; }
-  if (!(window.__island && window.__island.noDucks)) ducks.update(dt, gameTime, Object.assign({}, env, { view: camera, cam: S.mode === 'walk' && !freeCam ? camera.position : null, calm: P.crouch > 0.5 || duckStill > 1.5, quack: (x, z, n, k) => audio.quack(x, z, n, k) }));
+  const walkCam = S.mode === 'walk' && !freeCam ? camera.position : null;
+  if (!(window.__island && window.__island.noDucks)) gulls.update(dt, gameTime, Object.assign({}, env, { view: camera, cam: walkCam, ducks: ducks.list(), rain: W.rain, storm: W.storm }));
+  if (!(window.__island && window.__island.noDucks)) ducks.update(dt, gameTime, Object.assign({}, env, { view: camera, cam: walkCam, avoid: gulls.occupied(), rain: W.rain, storm: W.storm, calm: P.crouch > 0.5 || duckStill > 1.5, quack: (x, z, n, k) => audio.quack(x, z, n, k) }));
   // snakes notice only the walking player; the free camera and the auto flight are invisible to them
   if (showMarks && freeCam) {
     if (!snakeMarks) { snakeMarks = snakes.list().map(() => { const m = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.7, 12).rotateX(Math.PI), new THREE.MeshBasicMaterial({ color: 0xff3020, depthTest: false })); m.renderOrder = 99; scene.add(m); return m; }); }
@@ -563,6 +566,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
+  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));
