@@ -1,0 +1,13 @@
+[package]
+name = "ostrov-scr"
+version = "0.0.66"
+edition = "2021"
+
+[dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
