@@ -91,7 +91,9 @@ export function createFish(world, Q, scene) {
       for (let k = 0; k < 30; k++) { const q = deepPts[Math.floor(R() * deepPts.length)], dx = q[0] - cx, dz = q[1] - cz, d = Math.hypot(dx, dz); if (d < 6 || d > 35) continue; const sc = (dx * ax + dz * az) / (d * al) - d * 0.01; if (sc > bs && clearPath(cx, cz, q[0], q[1])) { bs = sc; best = q; } }
       if (best) G.wp = new V(best[0], 0, best[1]);
     }
-    G.modeT -= dt;
+    // (11.12) a place in the shallows is reached first (deep and at a travelling pace), only then its time runs
+    const site = G.mode === 'feed' || G.mode === 'reed';
+    if (!site || G.arrived) G.modeT -= dt;
     if (G.modeT <= 0) {
       // next mode: by day the school rises to feed or comes to the reeds now and then; at night, in rain or storm it stays deep
       const was = G.mode; let m = 'deep';
@@ -101,17 +103,23 @@ export function createFish(world, Q, scene) {
       else if (!night && was === 'reed') m = 'deep';
       else if (night && was === 'deep' && R() < 0.15) m = 'reed';
       G.mode = m; G.modeT = m === 'deep' ? (night || wet ? 40 + R() * 80 : 20 + R() * 25) : m === 'feed' ? 45 + R() * 75 : m === 'reed' ? 60 + R() * 90 : 30;
-      G.wp = pickFrom(MODE[m].list, G.p);
+      G.wp = pickFrom(MODE[m].list, G.p, m === 'feed' || m === 'reed' ? 25 : 40); G.arrived = false; G.home = null;
     }
     if (wet && G.mode === 'feed') G.modeT = Math.min(G.modeT, 1);
     const M = MODE[G.mode];
-    G.speed = lerp(G.speed, M.sp, Math.min(1, dt * 0.25));
-    // up toward the surface only over shallow enough water (≤ ~1.25 m); on the way across deeper water it stays down
-    const dG = depthAt(G.p.x, G.p.z), yWant = (G.mode === 'feed' || G.mode === 'reed') && dG > 1.25 ? -Math.min(1.2, dG - 0.4) : M.y;
-    G.y = lerp(G.y, yWant, Math.min(1, dt * 0.08));            // rising and going down take tens of seconds
-    // the school's point moves toward its waypoint a little slower than the fish swim; a new one when there
     const dx = G.wp.x - G.p.x, dz = G.wp.z - G.p.z, d = Math.hypot(dx, dz);
-    if (d < 1.5) G.wp = pickFrom(M.list, G.p, G.mode === 'feed' || G.mode === 'reed' ? 12 : 40);
+    // on the way to the place: 0.35-0.45 m/s, deep; the last 4-6 m it slows and rises, and the place is reached
+    const travelling = site && !G.arrived;
+    G.travT = travelling ? (G.travT || 0) + dt : 0;
+    if (travelling && (d < 5 || G.travT > 100)) { G.arrived = true; G.home = G.wp.clone(); for (const f of carp) f.offT = Math.min(f.offT, R() * 2); }
+    const spT = travelling ? (d > 6 ? 0.4 : lerp(M.sp, 0.4, d / 6)) : M.sp;
+    G.speed = lerp(G.speed, spT, Math.min(1, dt * 0.35));
+    // up toward the surface only over shallow enough water (≤ ~1.25 m), quicker once the place is near (8-12 s)
+    const dG = depthAt(G.p.x, G.p.z), yWant = site && (dG > 1.25 || (travelling && d > 6)) ? -Math.min(1.2, Math.max(0.5, dG - 0.4)) : M.y;
+    G.y = lerp(G.y, yWant, Math.min(1, dt * (site && !travelling ? 0.28 : 0.08)));
+    // the school's point moves toward its waypoint a little slower than the fish swim; a new one when there (on the
+    // place: within ~6 m of it, so the school stays over the shallows)
+    if (d < 1.5) G.wp = site && G.home ? (() => { for (let k = 0; k < 20; k++) { const q = M.list[Math.floor(R() * M.list.length)]; if (Math.hypot(q[0] - G.home.x, q[1] - G.home.z) < 6 && clearPath(G.p.x, G.p.z, q[0], q[1])) return new V(q[0], 0, q[1]); } return G.home.clone(); })() : pickFrom(M.list, G.p, 40);
     else { const s = Math.min(d, G.speed * 0.85 * dt); G.p.x += dx / d * s; G.p.z += dz / d * s; }
   }
 
@@ -119,7 +127,16 @@ export function createFish(world, Q, scene) {
     const L = f.len, feeding = G.mode === 'feed';
     // own place round the school's point; wider while feeding; now and then one strays and catches up
     f.offT -= dt;
-    if (f.offT < 0) { f.offT = 8 + R() * 14; const s = feeding ? 3.2 : 2.0, stray = R() < 0.12 ? 2.2 : 1; f.off.set((R() - 0.5) * s * stray, (R() - 0.5) * 0.3, (R() - 0.5) * s * stray); }
+    if (f.offT < 0) {
+      f.offT = 8 + R() * 14; const s = feeding ? 3.2 : 2.0, onSite = (G.mode === 'feed' || G.mode === 'reed') && G.arrived;
+      // on the feeding place every fish takes a spot with 0.6-1.2 m of water under it (0.45-1.0 by the reeds)
+      for (let k = 0; k < 12; k++) {
+        const stray = !onSite && R() < 0.12 ? 2.2 : 1; f.off.set((R() - 0.5) * s * stray, (R() - 0.5) * 0.3, (R() - 0.5) * s * stray);
+        if (!onSite) break; const dd = depthAt(G.p.x + f.off.x, G.p.z + f.off.z);
+        if (feeding ? dd > 0.6 && dd < 1.2 : dd > 0.45 && dd < 1.0) break;
+        if (k === 11) f.off.multiplyScalar(0.2);
+      }
+    }
     const gx = G.p.x + f.off.x, gz = G.p.z + f.off.z;
     let dx = gx - f.p.x, dz = gz - f.p.z; const dist = Math.hypot(dx, dz);
     // neighbours: room (also in depth) and swimming the way the others swim
@@ -156,7 +173,7 @@ export function createFish(world, Q, scene) {
     let yT = G.y + f.off.y + 0.08 * Math.sin(t * 0.21 + f.wob * 0.7), pT = null, ampT = (f.kick ? 0.03 + f.v * 0.09 : 0.012) + Math.abs(f.turn) * 0.03, fq = (0.8 + f.v * 2.6) * f.fqK * (f.kick ? 1 : 0.5);
     // ---- feeding at the surface ----
     const dHere = depthAt(f.p.x, f.p.z);
-    if (feeding && f.p.y > -0.7 && dHere > 0.5 && dHere < 1.25) {
+    if (feeding && G.arrived && f.p.y > -0.7 && dHere > 0.5 && dHere < 1.25) {
       fd.t += dt;
       if (fd.st === 'cruise') { fd.next -= dt; yT = -0.28; if (fd.next <= 0) { fd.st = 'up'; fd.t = 0; fd.P = 0.52 + R() * 0.18; } }  // 30-40°
       if (fd.st === 'up' || fd.st === 'bite' || fd.st === 'down') {
@@ -187,7 +204,8 @@ export function createFish(world, Q, scene) {
     const sp = Math.sin(Math.max(0, f.pitch)) * L * 0.5;
     yT = Math.max(yT, H(f.p.x, f.p.z) + 0.14 + L * 0.12 + sp);
     if (pT === null) yT = Math.min(yT, -0.06 - L * 0.12);
-    const vyT = Math.max(-0.12, Math.min(0.12, (yT - f.p.y) * (pT === null ? 0.5 : 1.6)));
+    const vyMax = (G.mode === 'feed' || G.mode === 'reed') && G.arrived ? 0.2 : 0.12;   // up to the surface a little quicker on the place
+    const vyT = Math.max(-vyMax, Math.min(vyMax, (yT - f.p.y) * (pT === null ? 0.5 : 1.6)));
     f.vy += (vyT - f.vy) * Math.min(1, dt * (pT === null ? 0.8 : 3));
     const pitchT = pT === null ? Math.max(-0.3, Math.min(0.3, Math.atan2(f.vy, Math.max(0.05, f.v)) * 0.8)) : pT;  // swimming up or down: at most ~17°
     f.pitch += (pitchT - f.pitch) * Math.min(1, dt * (pT === null ? 1.5 : 2.2));

@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.63 alpha';
+const VERSION = '0.0.64 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -147,7 +147,7 @@ function build() {
   applyRenderQuality();
 }
 
-const walkable = (x, z) => world.H(x, z) > 0.08 && (world.islandE(x, z) < 1.25 || world.bar.q(x, z) < 1.2) && !world.trunks.some(([tx, tz, r]) => (tx - x) ** 2 + (tz - z) ** 2 < r * r) && !camp.blocks(x, z);
+const walkable = (x, z) => world.H(x, z) > 0.08 && (world.islandE(x, z) < 1.25 || world.bar.q(x, z) < 1.2) && !world.trunks.some(([tx, tz, r, k]) => k !== 'stone' && (tx - x) ** 2 + (tz - z) ** 2 < r * r) && !(world.stoneTop(x, z) - world.H(x, z) > 0.9) && !camp.blocks(x, z);
 
 // ---------- input ----------
 const keys = {}; let joy = null, look = null, rjoy = null; const jv = { x: 0, y: 0 }, rv = { x: 0, y: 0 }; let lookDX = 0, lookDY = 0, jumpReq = false;
@@ -381,6 +381,7 @@ const fwd = new THREE.Vector3(), right = new THREE.Vector3();
 function surface() {
   const x = P.pos.x, z = P.pos.z, h = world.H(x, z);
   if (h < 0.18) return 'water';
+  if (world.stoneTop(x, z) > world.H(x, z) + 0.05) return 'stone';   // standing on a stone
   if (world.trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r + 0.5 && r > 0.5) || (camp.blocks(x, z))) return 'stone';
   if (h < 0.42) return 'sand';
   return 'grass';
@@ -435,7 +436,8 @@ function updatePlayer(dt) {
   P.squat = Math.max(0, P.squat - dt * 0.45);
   // footsteps on each down-beat of the walk bob
   const beat = Math.floor(P.bob / Math.PI); if (beat !== P.lastStep) { P.lastStep = beat; if (P.jy <= 0) audio.step(surface(), crouch ? 0.45 : run ? 1.2 : 0.9); }
-  const gy = world.H(P.pos.x, P.pos.z) + P.eye - 0.65 * P.crouch + Math.sin(P.bob) * 0.035 * (1 - 0.5 * P.crouch);
+  // (11.12) on a stone the feet are on its top (the stones are low: the player steps up onto them)
+  const gy = Math.max(world.H(P.pos.x, P.pos.z), world.stoneTop(P.pos.x, P.pos.z)) + P.eye - 0.65 * P.crouch + Math.sin(P.bob) * 0.035 * (1 - 0.5 * P.crouch);
   P.gy += (gy - P.gy) * Math.min(1, dt * 10);
   P.pos.y = P.gy + P.jy - P.squat;
   camera.position.copy(P.pos);

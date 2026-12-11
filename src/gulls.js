@@ -141,6 +141,16 @@ export function createGulls(world, Q, scene) {
       if (g.night) { siteKind = R() < 0.8 ? 'bank' : 'tail'; }
       else if (kind === 'water') siteKind = 'water';
       else { const r = R(); siteKind = r < 0.35 ? 'bank' : r < 0.7 ? 'tail' : 'shore'; }
+      // (11.12) by day now and then (about one landing in five) onto the snag by the bank: its trunk or its branch
+      if (!g.night && kind !== 'water' && t === 0 && R() < 0.2) {
+        const free = (world.perches || []).filter((pc) => !gulls.some((o) => o !== g && ((o.perch === pc) || (o.plan && o.plan.perch === pc))));
+        if (free.length && !(cam && free.some((pc) => Math.hypot(cam.x - pc.x, cam.z - pc.z) < 12))) {
+          const pc = free[Math.floor(R() * free.length)], yaw = pc.yaw + (R() < 0.5 ? 0 : Math.PI), dx = Math.cos(yaw), dz = -Math.sin(yaw);
+          const P = new V(pc.x, 0, pc.z), S = new V(P.x - dx * 2.6, pc.y + 0.75, P.z - dz * 2.6);
+          g.plan = { kind: 'ground', site: 'perch', perch: pc, P, o: { x: P.x, y: pc.y, z: P.z, yaw }, S, G: new V(S.x - dx * 26, 0, S.z - dz * 26), dx, dz, yaw };
+          g.st = 'approach'; g.t = 0; return true;
+        }
+      }
       list = sites[siteKind]; if (!list.length) continue;
       const c = list[Math.floor(R() * list.length)], P = new V(c.x + (R() - 0.5) * 1.5, 0, c.z + (R() - 0.5) * 1.5);
       const ground = siteKind !== 'water';
@@ -250,42 +260,67 @@ export function createGulls(world, Q, scene) {
     }
     if (g.t >= (water ? 4.6 : 4.2)) {
       g.touch = 0; g.site = P.site; g.plan = null; g.prev = cap(g.b); g.bl = 0; g.t = 0;
-      g.st = water ? 'water' : 'ground'; g.y = water ? 0 : H(g.x, g.z);
-      g.stay = g.night ? 1e9 : water ? 20 + R() * 50 : 40 + R() * 110;
+      g.perch = P.perch || null; if (g.perch) { g.x = g.perch.x; g.z = g.perch.z; }   // feet on the perch itself
+      g.st = water ? 'water' : 'ground'; g.y = water ? 0 : g.perch ? g.perch.y : H(g.x, g.z);
+      g.stay = g.night ? 1e9 : water ? 20 + R() * 50 : g.perch ? 60 + R() * 120 : 40 + R() * 110;
       pickAct(g, env); g.actT = 0;
     }
   }
   // what to do on the ground: stand, look about, a few steps, preen, sit; on one leg only now and then;
   // at night (and mostly in the rain) sitting, the bill under the wing
+  // one leg of a walk: 1-4 m, roughly onward (within ±60° of the last), on open sand, clear of logs, stones and
+  // bushes (0.3 m), 1.5 m from other gulls and ducks
+  const legOk = (x0, z0, x, z) => { const d = Math.hypot(x - x0, z - z0), n = Math.max(1, Math.ceil(d / 0.2)); for (let j = 1; j <= n; j++) { const px = lerp(x0, x, j / n), pz = lerp(z0, z, j / n); if (!openLand(px, pz, 0.3)) return false; if ([world.trunks, world.rockList, world.bushList].some((L) => L.some((o) => Math.hypot(o[0] - px, o[1] - pz) < o[2] + 0.3))) return false; } return true; };
+  function nextLeg(g, env, prevYaw) {
+    for (let t = 0; t < 16; t++) {
+      const a = prevYaw === null ? R() * 6.283 : prevYaw + (R() - 0.5) * 2.1, r2 = 1 + R() * 3, x = g.x + Math.cos(a) * r2, z = g.z - Math.sin(a) * r2;
+      if (!legOk(g.x, g.z, x, z) || taken(g, new V(x, 0, z), 1.5) || (env.ducks || []).some((k) => Math.hypot(k.p.x - x, k.p.z - z) < 1.5)) continue;
+      return { x0: g.x, z0: g.z, x, z, s: 0, yaw: a, peck: R() < 0.45 ? 0.3 + R() * 0.5 : -1 };
+    }
+    return null;
+  }
   function pickAct(g, env) {
     const rainy = (env.rain || 0) > 0.5;
     if (g.night) { g.act = R() < 0.88 ? 'sleep' : 'restLeg'; g.actDur = g.act === 'sleep' ? 150 + R() * 300 : 20 + R() * 40; return; }
     const r = R();
     if (rainy) { g.act = r < 0.6 ? 'sit' : r < 0.8 ? 'idle' : 'preen'; g.actDur = 15 + R() * 25; return; }
-    g.act = r < 0.34 ? 'idle' : r < 0.55 ? 'walk' : r < 0.75 ? 'preen' : r < 0.93 ? 'sit' : 'oneleg';
-    g.actDur = g.act === 'walk' ? 30 : g.act === 'oneleg' ? 8 + R() * 10 : 8 + R() * 14;
-    if (g.act === 'walk') {
-      g.wk = null;
-      for (let t = 0; t < 12 && !g.wk; t++) {
-        const a = R() * 6.283, r2 = 0.8 + R() * 1.8, x = g.x + Math.cos(a) * r2, z = g.z + Math.sin(a) * r2;
-        if (openLand(x, z, 0.6) && !taken(g, new V(x, 0, z), 2.2) && !(env.ducks || []).some((k) => Math.hypot(k.p.x - x, k.p.z - z) < 2.5)) g.wk = { x0: g.x, z0: g.z, x, z, s: 0 };
-      }
-      if (!g.wk) { g.act = 'idle'; g.actDur = 6 + R() * 6; }
-    }
+    // on the snag: stand, look about, preen, now and then turn round on the spot; no walking
+    if (g.perch) { g.act = r < 0.55 ? 'idle' : r < 0.85 ? 'preen' : 'turn'; g.actDur = g.act === 'turn' ? 3 : 8 + R() * 14; if (g.act === 'turn') { g.turnTo = g.yaw + Math.PI * (R() < 0.5 ? 1 : -1) * (0.5 + R() * 0.5); g.act = 'idle'; g.actDur = 4; } return; }
+    // (11.12) about a third of the day on the move: a forage walk of 2-5 legs of 1-4 m along the beach, pecking at the
+    // sand now and then; a wing stretch once in a while
+    g.act = r < 0.4 ? 'walk' : r < 0.62 ? 'idle' : r < 0.78 ? 'preen' : r < 0.9 ? 'sit' : r < 0.96 ? 'oneleg' : 'fold';
+    g.actDur = g.act === 'walk' ? 60 : g.act === 'oneleg' ? 8 + R() * 10 : g.act === 'fold' ? 2.6 : 8 + R() * 14;
+    if (g.act === 'walk') { g.legs = 2 + Math.floor(R() * 4); g.wk = nextLeg(g, env, null); if (!g.wk) { g.act = 'idle'; g.actDur = 6 + R() * 6; } }
   }
   function stepGround(g, dt, env) {
     g.t += dt; g.actT += dt;
     const cam = env.cam, scared = cam && Math.hypot(cam.x - g.x, cam.z - g.z) < 9;
     if (scared || (!g.night && g.t > g.stay)) { startTakeoff(g, env); return; }
-    if (g.act === 'walk' && g.wk && g.wk.s >= 1) { g.prev = cap(g.b); g.bl = 0; g.act = 'idle'; g.actDur = 5 + R() * 8; g.actT = 0; }
+    if (g.act === 'walk' && g.wk && g.wk.s >= 1) {
+      g.legs = (g.legs || 1) - 1; const nl = g.legs > 0 ? nextLeg(g, env, g.wk.yaw) : null;
+      if (nl) g.wk = nl; else { g.prev = cap(g.b); g.bl = 0; g.act = 'idle'; g.actDur = 3 + R() * 6; g.actT = 0; }
+    }
     if (g.actT > g.actDur) { g.prev = cap(g.b); g.bl = 0; g.actT = 0; pickAct(g, env); }
     let pose;
+    if (g.turnTo !== undefined) { const dY = wrap(g.turnTo - g.yaw); g.yaw += Math.max(-1.2 * dt, Math.min(1.2 * dt, dY)); if (Math.abs(dY) < 0.02) g.turnTo = undefined; }
     if (g.act === 'walk') {
-      const W = g.wk, D = Math.max(0.1, Math.hypot(W.x - W.x0, W.z - W.z0)), wp = walkPose('gull', GP, g.actT);
-      W.s = Math.min(1, W.s + wp.v * dt / D);
-      const yT = Math.atan2(-(W.z - W.z0), W.x - W.x0); g.yaw += Math.max(-3 * dt, Math.min(3 * dt, wrap(yT - g.yaw)));
-      g.x = lerp(W.x0, W.x, W.s); g.z = lerp(W.z0, W.z, W.s);
-      pose = wp.p;
+      const W = g.wk, D = Math.max(0.1, Math.hypot(W.x - W.x0, W.z - W.z0));
+      const yT = Math.atan2(-(W.z - W.z0), W.x - W.x0), dY = wrap(yT - g.yaw);
+      g.yaw += Math.max(-1.2 * dt, Math.min(1.2 * dt, dY));
+      W.pk = W.pk || 0;
+      if (Math.abs(dY) > 0.5) {
+        // a turn on the spot first (stepping), no sideways sliding
+        const p = ACTIONS.idle.f('gull', GP, g.actT + g.ph, ORIGIN).p, a = Math.sin(g.actT * 1.6 * 6.28) * 3; p.feet = [[p.feet[0][0] + a, Math.max(0, a)], [p.feet[1][0] - a, Math.max(0, -a)]]; pose = p;
+      } else if (W.peck >= 0 && W.s >= W.peck && W.pk < 0.9) {
+        // a peck at the sand: stops, the head goes down and comes up
+        W.pk += dt; const u = Math.sin(Math.min(1, W.pk / 0.9) * Math.PI);
+        const p = ACTIONS.idle.f('gull', GP, g.ph, ORIGIN).p; p.pitch = (p.pitch || 0) - 28 * u; p.neck = p.neck.map((v, j) => v + [-14, -22, -28][j] * u); p.head = (p.head || 0) - 45 * u; pose = p;
+      } else {
+        const wp = walkPose('gull', GP, g.actT);
+        W.s = Math.min(1, W.s + wp.v * dt / D);
+        g.x = lerp(W.x0, W.x, W.s); g.z = lerp(W.z0, W.z, W.s);
+        pose = wp.p;
+      }
     } else {
       const id = g.act === 'sleep' ? 'sit' : g.act === 'restLeg' ? 'oneleg' : g.act;
       pose = ACTIONS[id].f('gull', GP, g.actT + g.ph, ORIGIN).p;
@@ -296,7 +331,7 @@ export function createGulls(world, Q, scene) {
     }
     pose.onGround = 1;
     if (g.prev && g.bl < 1) { g.bl = Math.min(1, g.bl + dt / 0.8); pose = blend(g.prev, normalize(g.b.sp, pose), sm(0, 1, g.bl)); }
-    g.y = H(g.x, g.z);
+    g.y = g.perch ? g.perch.y : H(g.x, g.z);
     show(g.b, pose, g.x, g.y, g.z, g.yaw);
   }
   function stepWater(g, dt, env) {
@@ -327,7 +362,7 @@ export function createGulls(world, Q, scene) {
   function startTakeoff(g, env) {
     const water = g.st === 'water';
     const yaw = takeoffYaw(g.x, g.z, env.cam);
-    g.tk = { water, o: { x: g.x, y: water ? 0 : H(g.x, g.z), z: g.z, yaw }, yaw0: g.yaw };
+    g.tk = { water, o: { x: g.x, y: water ? 0 : g.perch ? g.perch.y : H(g.x, g.z), z: g.z, yaw }, yaw0: g.yaw }; g.perch = null;
     // on the water it first turns calmly to the heading (paddling round), then lifts the wings and runs
     g.tk.prep = water ? 0.6 + Math.abs(wrap(yaw - g.yaw)) / Math.PI * 0.9 : 0;
     g.prev = cap(g.b); g.st = 'takeoff'; g.t = 0; g.splT = 0; g.lastSpl = 0;
@@ -390,7 +425,7 @@ export function createGulls(world, Q, scene) {
         } else if (g.st === 'ground') { g.prev = cap(g.b); g.bl = 0; g.actT = 0; g.act = 'preen'; g.actDur = 20 + R() * 30; g.t = 0; g.stay = 60 + R() * 200; }
       }
       // landed somewhere else for the night: up again and to the roost
-      if (g.night && g.st === 'ground' && g.site !== 'bank' && g.site !== 'tail' && g.t > 3) startTakeoff(g, env);
+      if (g.night && g.st === 'ground' && g.site !== 'bank' && g.site !== 'tail' && g.t > 3) startTakeoff(g, env);   // (a perch too: not for the night)
       if (g.st === 'air') stepAir(g, dt, env);
       else if (g.st === 'approach' || g.st === 'final') stepApproach(g, dt, env);
       else if (g.st === 'land') stepLand(g, dt, env);
