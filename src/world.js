@@ -262,6 +262,12 @@ export function buildWorld(seed, Q) {
     tmp.copy(cS).lerp(cG, gK);
     return tmp.lerp(cU, sm(-0.05, -0.25, h)).clone();
   };
+  // how much the ground is painted as grass (0 sand .. 1 grass): the same mix as in terrainColor
+  const grassK = (x, z) => {
+    const h = H(x, z), nz = N.n2(x * 0.09, z * 0.09), n2 = N.n2(x * 0.31, z * 0.31 + 4.1), s0 = tbFrame(x, z)[0], tq = tbQ(x, z);
+    const barK = sm(0.15, 0.33, s0 + 0.07 * n2) * sm(2.8, 1.9, tq + 0.25 * n2), sbK = sm(2.2, 1.5, sbE(x, z) + 0.2 * n2);
+    return sm(0.27 + nz * 0.12, 0.4 + nz * 0.12 + 0.05 * n2, h) * (1 - Math.max(barK, sbK));
+  };
   // fine-grid patch over the island and its tail bar (shoreline, wet band and grass edge without grid steps)
   const IP = { x0: -45, x1: 84, z0: zc0 - 33, z1: zc0 + 33, step: Q.terr >= 180 ? 0.5 : 0.8 };
   const inIslePatch = (x, z) => x > IP.x0 + 4 && x < IP.x1 - 4 && z > IP.z0 + 4 && z < IP.z1 - 4;
@@ -707,14 +713,25 @@ export function buildWorld(seed, Q) {
     }
   }
   // a dead snag lying half in the water: skeleton grown upright, broken, then laid down
+  const snagList = [];
   function snag(x, z, ang) {
+    snagList.push({ x, z, ang });
     const base0 = new V3(0, 0, 0), { nodes, S } = skeleton('dead', base0, new V3(0, 1, 0));
     // keep only thick limbs
     for (const nd of nodes) nd.kids = nd.kids.filter((k) => nodes[k].trunk || nodes[k].tip > 0.8 || nodes[k].kids.length);
     breakLimbs(nodes, 6);
     pipeRadii(nodes, 0.02, 0.34);
     nodes.forEach((nd) => { if (nd.broken && nd.parent >= 0) nd.r = nodes[nd.parent].r * 0.85; });
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, ang, -Math.PI / 2 - 0.08)), off = new V3(x, H(x, z) + 0.3, z);
+    // it lies on the ground (11.12): the ground under the trunk is sampled along its length and the trunk rests on the
+    // supports under its centre of mass (the upper hull of ground + radius), so it neither hangs in the air nor sinks
+    const dX = Math.cos(ang), dZ = -Math.sin(ang), tn = nodes.filter((nd) => nd.trunk);
+    const sMax = Math.max(...tn.map((nd) => nd.p.y)), rAt = (sv) => { let b = tn[0]; for (const nd of tn) if (Math.abs(nd.p.y - sv) < Math.abs(b.p.y - sv)) b = nd; return b.r; };
+    const gp = []; for (let i = 0; i <= 24; i++) { const sv = -0.3 + (sMax + 0.3) * i / 24; gp.push([sv, Math.max(H(x + dX * sv, z + dZ * sv), -1.2) + rAt(Math.max(0, sv)) * 0.85]); }
+    const hull = []; for (const p of gp) { while (hull.length >= 2) { const [a, b] = hull.slice(-2); if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0) hull.pop(); else break; } hull.push(p); }
+    const sCm = sMax * 0.33; let e0 = hull[0], e1 = hull[hull.length - 1];
+    for (let i = 0; i + 1 < hull.length; i++) if (hull[i][0] <= sCm && hull[i + 1][0] >= sCm) { e0 = hull[i]; e1 = hull[i + 1]; }
+    const kS = Math.max(-0.35, Math.min(0.35, (e1[1] - e0[1]) / Math.max(0.01, e1[0] - e0[0]))), c0 = e0[1] - kS * e0[0];
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, ang, -Math.PI / 2 + Math.atan(kS))), off = new V3(x, c0, z);
     for (const nd of nodes) nd.p.applyQuaternion(q).add(off);
     const colorFn = () => (v, n) => tmp.copy(deadTint).multiplyScalar((0.75 + 0.3 * sm(-0.3, 0.9, n.y)) * (v.y < 0.05 ? 0.55 : 1));
     emitBark(nodes, { ...S, flare: 0.5, flareK: 0.55 }, 'rough', colorFn, () => 0, x);
@@ -1090,13 +1107,18 @@ export function buildWorld(seed, Q) {
         const m = p0.clone().lerp(p1, 0.6); woodLimb(m, m.clone().add(new THREE.Vector3(0.25, 0.28, side * 0.3)), r * 0.35, r * 0.15, 5, 1, logC);
         trunks.push([(x0 + x1) / 2, (z0 + z1) / 2, 0.35, 'log']); }
       // the stump stands in the grass above the beach (not on the sand); where it would have been, a few stones
-      let sdd = 4.2; for (let dd = 2; dd < 14; dd += 0.25) { const [, , hh] = bp(bx + 4.5, dd); if (hh > 0.75) { sdd = dd + 0.8 + RB() * 0.7; break; } }
-      { const [ox, oz] = bp(bx + 4.5, 4.2), ns = 3 + Math.floor(RB() * 3);
+      // (11.12) by the real ground colour: grass under it and a metre all round it
+      const grassy = (x, z) => grassK(x, z) > 0.9 && [0, 1, 2, 3, 4, 5, 6, 7].every((k) => grassK(x + Math.cos(k * 0.785), z + Math.sin(k * 0.785)) > 0.85);
+      const sj = RB() * 0.4; let sdd = -1, sxo = 4.5;
+      for (const xo of [4.5, 6, 3, 7.5, 1.5, 9]) { for (let dd = 2; dd < 16; dd += 0.25) { const [xx, zz] = bp(bx + xo, dd); if (grassy(xx, zz)) { sdd = dd + 0.3 + sj; break; } } if (sdd > 0) { sxo = xo; break; } }
+      if (sdd < 0) sdd = 6;
+      const [stX, stZ] = bp(bx + sxo, sdd), stR = 0.24 + 0.65 + 0.15; // the stump, its roots and a gap
+      { const [ox, oz] = bp(bx + sxo - 0.3, Math.max(1.2, sdd - 1.9)), ns = 3 + Math.floor(RB() * 3); // the heap: a little below the stump, toward the water
         for (let k = 0; k < ns; k++) { const rr = k === 0 ? 0.24 + RB() * 0.1 : 0.1 + RB() * 0.13, xx = ox + (RB() - 0.5) * 1.1, zz = oz + (RB() - 0.5) * 0.8, hh = H(xx, zz);
-          if (rockList.some(([a, b2, r2]) => Math.hypot(a - xx, b2 - zz) < (r2 + rr) * 0.9)) continue;
+          if (rockList.some(([a, b2, r2]) => Math.hypot(a - xx, b2 - zz) < (r2 + rr) * 0.9) || Math.hypot(xx - stX, zz - stZ) < stR + rr) continue;
           rockAcc.add(rockGeo(new THREE.Vector3(xx, hh + rr * (k === 0 ? 0.35 : 0.3 + RB() * 0.25), zz), rr, 0.55 + RB() * 0.15, RB), rockCol(RB() < 0.5 ? C('#8f887c') : C('#77716a')), () => 0); rockList.push([xx, zz, rr * 1.2]); }
         trunks.push([ox, oz, 0.4, 'stones']); }
-      { const [x, z, h] = bp(bx + 4.5, sdd), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
+      { const [x, z, h] = bp(bx + sxo, sdd), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
         const stC = (v) => tmp.copy(cDw2).multiplyScalar(0.62 + 0.2 * N.n2(v.y * 30, v.x * 7));
         woodLimb(new THREE.Vector3(x, h - 0.1, z), top, r * 1.15, r, 9, 2, stC, 0.1);
         for (let k = 0; k < 5; k++) { const a = k * 1.256 + RB() * 0.5, ln = 0.35 + RB() * 0.3, s0 = new THREE.Vector3(x + Math.cos(a) * r * 0.8, h + 0.08, z + Math.sin(a) * r * 0.8);
@@ -1803,7 +1825,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees };
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList };
 }
 
 export function disposeGroup(g) {

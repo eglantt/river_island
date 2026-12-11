@@ -19,7 +19,7 @@ import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.57 alpha';
+const VERSION = '0.0.58 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -49,6 +49,7 @@ const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto
 let S = Object.assign({}, DEF);
 const SKEY = DEMO ? (DEMO.key || 'wind-demo-settings') : 'island-settings';
 try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
+S.seed = DEF.seed; // always the standard island (11.12): a number saved by an older version is ignored
 const save = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* ignore */ } };
 
 // ---------- renderer ----------
@@ -469,7 +470,6 @@ function doSnap() {
     }, 'image/png');
   } catch (err) { /* downloads blocked here */ }
 }
-$('newisland').addEventListener('click', () => { S.seed = (Math.random() * 1e9) | 0; save(); rebuildSoon(); });
 function rebuildSoon() { $('busy').hidden = false; setTimeout(() => { build(); $('busy').hidden = true; syncUI(); }, 60); }
 
 // ---------- auto quality ----------

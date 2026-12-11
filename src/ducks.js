@@ -320,11 +320,25 @@ export function createDucks(world, Q, scene) {
     }
     if (F.ph === 'cruise') {
       F.ft += dt;
+      // (11.12) the approach: first to a gate ~30 m out on the line into the spot, then the final straight in along it.
+      // A gate behind the bird means a wide U-turn; too high or off the line on the final — round again to a new gate.
+      if (!F.gate) { let ax = F.spot.x - F.x, az = F.spot.z - F.z; const al = Math.hypot(ax, az) || 1; F.gdx = ax / al; F.gdz = az / al; F.gate = new V(F.spot.x - F.gdx * 30, 0, F.spot.z - F.gdz * 30); F.fin = false; }
+      if (!F.fin) {
+        const gx = F.x - F.gate.x, gz = F.z - F.gate.z, along = gx * F.gdx + gz * F.gdz, lat = Math.abs(gx * F.gdz - gz * F.gdx);
+        if (Math.hypot(gx, gz) < 7 || (along > 0 && along < 18 && lat < 6)) F.fin = true;
+      }
+      const tgx = F.fin ? F.spot.x : F.gate.x, tgz = F.fin ? F.spot.z : F.gate.z;
       const dx = F.spot.x - F.x, dz = F.spot.z - F.z, dist = Math.hypot(dx, dz);
-      let dy = Math.atan2(-dz, dx) - F.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      let dy = Math.atan2(-(tgz - F.z), tgx - F.x) - F.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      if (F.fin && dist < landDist(F.v) * 0.8) { const nx2 = Math.cos(F.yaw), nz2 = -Math.sin(F.yaw); F.gdx = nx2; F.gdz = nz2; F.gate = new V(F.spot.x - nx2 * 34, 0, F.spot.z - nz2 * 34); F.fin = false; }
       const turn = Math.max(-0.7 * dt, Math.min(0.7 * dt, dy)); F.yaw += turn;
       F.v = Math.min(9, F.v + 1.6 * dt);
+      // (11.12) a real approach: the height comes down along a shallow glide path (~10°) to ~1.5 m where the landing
+      // run starts; short hops fly low (3-4 m), long flights higher
       let want = Math.max(2.2, Math.min(10, 2.2 + (dist - 20) * 0.2));
+      if (dist < 45) want = Math.min(want, 3.6);
+      const glide = F.fin ? 1.4 + 0.18 * Math.max(0, dist - F.v * 1.0 - landDist(F.v)) : 3.0; // (the path a second ahead: no lag)
+      want = Math.min(want, glide);
       // never low over land: clear the ground and the trees on the way ahead (up to the spot), not the ones off to the side
       const cy = Math.cos(F.yaw), sy = -Math.sin(F.yaw), look = Math.min(30, dist + 4);
       for (let a2 = 0; a2 <= look; a2 += 3) want = Math.max(want, H(F.x + cy * a2, F.z + sy * a2) + 2.2);
@@ -333,6 +347,8 @@ export function createDucks(world, Q, scene) {
         if (al > -4 && al < look && Math.abs(rx * sy - rz * cy) < 5) want = Math.max(want, H(tr[0], tr[1]) + (tr[4] || 1.2) + 2.5);
       }
       if (dist > 25) want += (i % 3) * 0.6;
+      // the hop after a short takeoff: up to cruising speed before the approach (ducks fly fast)
+      if (F.v < 6.5) F.v = Math.min(6.5, F.v + 1.2 * dt);
       // keep clear of the others in the air: slow down behind one, drift sideways from one alongside
       let push = 0;
       for (let j = 0; j < n; j++) {
@@ -344,7 +360,7 @@ export function createDucks(world, Q, scene) {
         push += (lat > 0 ? -1 : 1) * (4 - od) * 0.12;
       }
       F.yaw += Math.max(-0.3, Math.min(0.3, push)) * dt;
-      const vy = Math.max(-1.5, Math.min(1.5, (want - F.y) * 0.8));
+      const vy = Math.max(-1.2, Math.min(1.5, (want - F.y) * 0.8));
       F.y += vy * dt;
       F.x += Math.cos(F.yaw) * F.v * dt; F.z -= Math.sin(F.yaw) * F.v * dt;
       const p = flyPose(kind, GP, F.ft);
@@ -352,7 +368,7 @@ export function createDucks(world, Q, scene) {
       show(b, p, F.x, F.y, F.z, F.yaw);
       k.p.set(F.x, 0, F.z);
       // the landing run starts when the touch-down spot is just its length ahead and the bird flies towards it
-      if (dist <= landDist(F.v) && Math.abs(dy) < 0.35 && F.y < 4.2) {
+      if (F.fin && dist <= landDist(F.v) * 1.05 && Math.abs(dy) < 0.3 && F.y < (F.ft > 60 ? 3 : 2.2)) { // (after a minute of going round: a little higher is allowed)
         F.ph = 'land'; F.t = 0; F.x0 = F.x; F.z0 = F.z; F.y0 = F.y; F.v0 = F.v;
         F.yaw = Math.atan2(-dz, dx); F.D = dist; F.S = landDist(F.v);
       }
@@ -362,7 +378,8 @@ export function createDucks(world, Q, scene) {
       const tN = TN(), tt = F.t;
       const r = waterLanding(kind, GP, duckWarp(GP, tt, LW.tTouch, 1.3), ORIGIN, tt);
       let s2, y;
-      if (tt < tN) { s2 = F.D * integ((q2) => lerpN(F.v0, LW.vT, sm(0, tN, q2)), tt) / F.S; y = F.y0 * (1 - sm(0, tN, tt)); }
+      // the height follows the distance flown, not the time: the run levels out just above the water (no drop at the end)
+      if (tt < tN) { s2 = F.D * integ((q2) => lerpN(F.v0, LW.vT, sm(0, tN, q2)), tt) / F.S; y = F.y0 * Math.pow(Math.max(0, 1 - s2 / F.D), 1.5); }
       else { const u = Math.min(1, (tt - tN) / LW.slide); s2 = F.D + LW.vT * LW.slide * (1 - Math.pow(1 - u, 3)) / 3; y = 0; }
       const x = F.x0 + Math.cos(F.yaw) * s2, z = F.z0 - Math.sin(F.yaw) * s2, cy = Math.cos(F.yaw), sy = -Math.sin(F.yaw), fx = env.fx;
       if (tt >= tN && !F.touch) {

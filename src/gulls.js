@@ -213,6 +213,9 @@ export function createGulls(world, Q, scene) {
       // at the gate (or past it, close to the line): the final glide straight to the start of the landing
       const al = (g.x - P.G.x) * P.dx + (g.z - P.G.z) * P.dz, lat = Math.abs((g.x - P.G.x) * P.dz - (g.z - P.G.z) * P.dx);
       if (dist < 6 || (al > 0 && al < 20 && lat < 5)) {
+        // (11.12) only on a shallow glide (≤ ~11°): too high this close — the gate moves back and the gull comes round
+        const Lf = Math.hypot(P.S.x - g.x, P.S.z - g.z);
+        if (g.y - P.S.y > 0.14 * Lf) { const back = Math.max(26, (g.y - P.S.y) / 0.12 + 6); P.G.set(P.S.x - P.dx * back, 0, P.S.z - P.dz * back); g.t = Math.min(g.t, 30); return; }
         g.st = 'final'; g.f = { x0: g.x, z0: g.z, y0: g.y, yaw0: g.yaw, L: Math.hypot(P.S.x - g.x, P.S.z - g.z), s: 0, v0: g.v };
       } else if (g.t > 45 || (env.cam && Math.hypot(env.cam.x - P.P.x, env.cam.z - P.P.z) < 10)) { g.plan = null; g.st = 'air'; g.airT = g.airDur - 15; newWaypoint(g); }
       return;
