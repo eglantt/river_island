@@ -221,7 +221,7 @@ export function createFauna(world, Q, scene) {
         // the tail beats hard as it leaves the water, slows in the air, and the body flexes a little on the way down
         fishTail.rotation.y = Math.sin(jump.t * 0.85 * 6.283 * 5.5) * (0.5 * Math.exp(-u * 3.5) + 0.06) + (u > 0.6 ? (u - 0.6) * 0.4 : 0);
       }
-    } else if (env.fish > 0 && (fishT -= dt * env.fish) <= 0 && cam) {
+    } else if (false && env.fish > 0 && (fishT -= dt * env.fish) <= 0 && cam) { // (11.12) replaced by the roach of fish.js
       fishT = 7 + R() * 16;
       for (let k = 0; k < 20; k++) {
         const a = R() * 6.28, r = 7 + R() * 22, x = cam.x + Math.cos(a) * r, z = cam.z + Math.sin(a) * r;

@@ -581,7 +581,10 @@ export function buildWorld(seed, Q) {
     if (kind === 'dead') breakLimbs(nodes, 4 + Math.floor(R() * 3));
     pipeRadii(nodes, S.rTip, S.rBase);
     nodes.forEach((nd) => { if (nd.broken) nd.r = nodes[nd.parent].r * 0.85; });
-    trunks.push([x, z, S.rBase + 0.25, kind, height]);
+    // the crown's footprint (11.12): centre and radius of the branch ends seen from above, plus the leaves beyond them
+    { let cx = 0, cz = 0, cn = 0; for (const nd of nodes) if (!nd.trunk && nd.p.y > g0 + 1) { cx += nd.p.x; cz += nd.p.z; cn++; } if (cn) { cx /= cn; cz /= cn; } else { cx = x; cz = z; }
+      let cr = 0; for (const nd of nodes) if (nd.p.y > g0 + 0.8) cr = Math.max(cr, Math.hypot(nd.p.x - cx, nd.p.z - cz));
+      trunks.push([x, z, S.rBase + 0.25, kind, height, cr + 0.6, cx, cz]); }
     // wind v2: every branch swings about the point where it leaves the trunk; the trunk itself only bends
     let wcFor = null;
     if (WCTX.on) {
@@ -937,7 +940,7 @@ export function buildWorld(seed, Q) {
       const trs = trunks.filter((q) => q[4]), sp0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
       // grass all around a point r out (not the sand, not the water's edge)
       const grassRing = (x, z, r, hMin) => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].every((k) => { const a = k * Math.PI / 6; return H(x + Math.cos(a) * r, z + Math.sin(a) * r) > hMin; });
-      const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.6 || H(fx, fz) < 0.5 || !grassRing(fx, fz, 2.5, 0.42) ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot(q[0] - fx, q[1] - fz) - (q[4] * 0.45 + 1.5))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
+      const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.6 || H(fx, fz) < 0.5 || !grassRing(fx, fz, 2.5, 0.42) ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot((q[6] ?? q[0]) - fx, (q[7] ?? q[1]) - fz) - ((q[5] || q[4] * 0.45) + 3))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
       const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), sc = fireRoom(fx, fz, bx, bz); if (sc > fs) { fs = sc; fa = a; } } return [fa, fs]; };
       let best = null;
       for (let pass = 0; pass < 3 && !best; pass++) {
@@ -950,8 +953,9 @@ export function buildWorld(seed, Q) {
           if (flat > 1.05) continue;
           const dT = Math.min(1e9, ...trunks.map(([tx, tz, r]) => Math.hypot(tx - x, tz - z) - r));
           if (dT < tMar) continue;
-          // the tent itself out from under the crowns too
-          if (trs.some((q) => Math.hypot(q[0] - x, q[1] - z) < q[4] * 0.4 + 1.2)) continue;
+          // the tent with its guy lines (~2.6 m) wholly out from under every crown: a willow's hanging boughs reach down
+          // all round and swing in the wind (+1.5 m), other crowns +1 m
+          if (trs.some((q) => Math.hypot((q[6] ?? q[0]) - x, (q[7] ?? q[1]) - z) < (q[5] || q[4] * 0.4) + 2.6 + (q[3] === 'willow' ? 1.5 : 1.0))) continue;
           const [fa, fsc] = bestFire(x, z); if (fsc < fMin) continue;
           const spd = Math.hypot(sp0[0] - x, sp0[1] - z);
           const score = -flat * 4 + Math.min(dT, 6) * 0.3 - Math.abs(spd - 9) * 0.05 + Math.min(fsc, 3) * 0.3;
@@ -1075,8 +1079,18 @@ export function buildWorld(seed, Q) {
         // two slightly bent pieces, weathered grey-brown with lengthwise cracks and darker wet underside
         const side = new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), pm = p0.clone().lerp(p1, 0.45).addScaledVector(side, (RB() - 0.5) * 0.5); pm.y += 0.04;
         const wood = (v, nrm) => tmp.copy(cDw3).multiplyScalar(0.62 + 0.22 * N.n2(v.x * 3.1, v.z * 3.1) + 0.14 * Math.abs(N.n2((v.x * Math.cos(a) + v.z * Math.sin(a)) * 1.2, (v.y + v.x * Math.sin(a) - v.z * Math.cos(a)) * 26))).lerp(cDw2, nrm && nrm.y < -0.2 ? 0.5 : 0);
+        // (11.12) it lies on the sand all along: each of the 5 points of the bent trunk sits a third of its thickness in
+        // the sand, then 12 checks along it lift the points where a hump of the bar would poke through (no gaps, no sinking)
+        const cp = [p0, p0.clone().lerp(pm, 0.5), pm, pm.clone().lerp(p1, 0.5), p1], cr = [r, r * 0.9, r * 0.8, r * 0.66, r * 0.5];
+        cp.forEach((q, i) => { q.y = Math.max(H(q.x, q.z), -0.2) + cr[i] * 0.67; });
+        for (let it = 0; it < 3; it++) for (let k = 0; k <= 12; k++) {
+          const u = k / 12 * 4, i = Math.min(3, Math.floor(u)), f = u - i, qx = lerp(cp[i].x, cp[i + 1].x, f), qz = lerp(cp[i].z, cp[i + 1].z, f);
+          const bottom = lerp(cp[i].y - cr[i], cp[i + 1].y - cr[i + 1], f), g = Math.max(H(qx, qz), -0.2) - lerp(cr[i], cr[i + 1], f) * 0.33;
+          if (g > bottom) { cp[i].y += (g - bottom) * (1 - f); cp[i + 1].y += (g - bottom) * f; }
+        }
+        p0.copy(cp[0]); pm.copy(cp[2]); p1.copy(cp[4]);
         // one continuous bent trunk: no seam at the bend
-        bentWood([p0, p0.clone().lerp(pm, 0.5), pm, pm.clone().lerp(p1, 0.5), p1], [r, r * 0.9, r * 0.8, r * 0.66, r * 0.5], 10, wood);
+        bentWood(cp, cr, 10, wood);
         // what is left of the roots at the thick end: a swollen root collar and a few short, broken, uneven stubs,
         // most of them bent back and down into the sand
         trunkAcc.add(blobGeo(N, p0.clone().addScaledVector(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), 0.06), r * 1.35, 0.85, 1, 0.35), wood, () => 0);

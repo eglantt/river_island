@@ -17,9 +17,10 @@ import { createDucks } from './ducks.js';
 import { createGulls } from './gulls.js';
 import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
+import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.58 alpha';
+const VERSION = '0.0.59 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -62,6 +63,11 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene(); scene.fog = new THREE.Fog(0x9fb8d0, 120, 6000);
 const camera = new THREE.PerspectiveCamera(70, 1, 0.08, 9000);
 const sun = new THREE.DirectionalLight(0xffffff, 2); scene.add(sun, sun.target);
+// (11.12) shadows from a moving sun: a shadow map redrawn for a slightly new sun direction every frame makes long
+// shadows crawl like water. The light direction steps instead (every 4 s), and each step cross-fades over 0.6 s
+// between two lights (the old and the new direction), so the shadows stand still and never jump.
+const sun2 = new THREE.DirectionalLight(0xffffff, 0); scene.add(sun2, sun2.target); sun2.shadow.autoUpdate = false;
+const SH = { L: [sun, sun2], a: 0, k: 1, t: 0, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false };
 const hemi = new THREE.HemisphereLight(0xbfd8ff, 0x334422, 1); scene.add(hemi);
 // lightning bolt
 const bolts = createLightning(scene, U);
@@ -73,7 +79,7 @@ const wn = new THREE.DataTexture(waterNormalData(256), 256, 256, THREE.RGBAForma
 wn.wrapS = wn.wrapT = THREE.RepeatWrapping; wn.magFilter = THREE.LinearFilter; wn.minFilter = THREE.LinearMipmapLinearFilter; wn.generateMipmaps = true; wn.needsUpdate = true; U.tWaterN.value = wn;
 
 let tierKey = S.quality === 'auto' ? (coarse ? 'med' : 'high') : S.quality, Q = tier(tierKey);
-let world = null, fauna = null, ducks = null, gulls = null, wfx = null, snakes = null, camp = null, composer = null, bloom = null;
+let world = null, fauna = null, ducks = null, gulls = null, wfx = null, snakes = null, fish = null, camp = null, composer = null, bloom = null;
 const audio = createAudio();
 
 function applyRenderQuality() {
@@ -81,11 +87,15 @@ function applyRenderQuality() {
   const px = innerWidth * innerHeight * pr * pr; if (px > 3.2e6) pr *= Math.sqrt(3.2e6 / px);
   renderer.setPixelRatio(pr); renderer.setSize(innerWidth, innerHeight, false);
   
-  renderer.shadowMap.enabled = !!Q.shadows; sun.castShadow = !!Q.shadows;
-  if (Q.shadows) {
-    sun.shadow.mapSize.set(Q.shadows, Q.shadows); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-    const c = sun.shadow.camera; c.left = c.bottom = -32; c.right = c.top = 32; c.near = 1; c.far = 260; c.updateProjectionMatrix(); sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.04;
+  renderer.shadowMap.enabled = !!Q.shadows;
+  for (const l of SH.L) {
+    l.castShadow = !!Q.shadows;
+    if (Q.shadows) {
+      l.shadow.mapSize.set(Q.shadows, Q.shadows); if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; }
+      const c = l.shadow.camera; c.left = c.bottom = -32; c.right = c.top = 32; c.near = 1; c.far = 260; c.updateProjectionMatrix(); l.shadow.bias = -0.0004; l.shadow.normalBias = 0.015; // (11.12) less normal offset: at a low sun 0.04 lifted the shadow of a lying trunk ~15 cm off it
+    }
   }
+  SH.L[SH.a].shadow.autoUpdate = true; SH.L[SH.a].shadow.needsUpdate = true; SH.L[1 - SH.a].shadow.needsUpdate = true;
   if (Q.bloom) {
     if (!composer) {
       composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
@@ -102,7 +112,7 @@ function applyRenderQuality() {
 const P = { pos: new THREE.Vector3(), yaw: Math.PI / 2, pitch: 0.02, eye: 1.65, bob: 0, vy: 0, jy: 0, squat: 0, gy: 0, lastStep: 0, crouch: 0 };
 let curve = null, flyU = 0;
 function build() {
-  if (world) { scene.remove(world.group); disposeGroup(world.group); world.disposeExtra(); fauna.dispose(); ducks.dispose(); gulls.dispose(); wfx.dispose(); snakes.dispose(); camp.dispose(); }
+  if (world) { scene.remove(world.group); disposeGroup(world.group); world.disposeExtra(); fauna.dispose(); ducks.dispose(); gulls.dispose(); wfx.dispose(); snakes.dispose(); camp.dispose(); fish.dispose(); }
   world = buildWorld(S.seed, Q); world.bakeImpostors(renderer); scene.add(world.group);
   { // frogs live at the lily pads and in the reeds near the island
     const pts = [], m4 = new THREE.Matrix4(), pads = world.meshes.pads;
@@ -111,7 +121,7 @@ function build() {
     for (let i = 0; i < rp.length && pts.length < 7; i += 3) pts.push([rp[i].x, rp[i].z]);
     audio.setFrogs(pts);
   }
-  fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); gulls = createGulls(world, Q, scene); wfx = createWaterFx(scene, Q); snakes = createSnakes(world, Q, scene);
+  fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); gulls = createGulls(world, Q, scene); wfx = createWaterFx(scene, Q); snakes = createSnakes(world, Q, scene); fish = createFish(world, Q, scene);
   if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
   U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
@@ -133,7 +143,7 @@ function build() {
   const ring = [[1.9, 2.2, 0], [1.6, 1.2, 0.8], [1.15, 3.5, 1.6], [2.4, 9, 2.4], [3.2, 22, 3.2], [2.2, 5, 4.0], [1.25, 1.1, 4.8], [1.7, 1.4, 5.6]];
   ring.forEach(([r, y, a]) => pts.push(new THREE.Vector3(c.x + Math.cos(a) * world.irx * r, y, c.z + Math.sin(a) * world.irz * r * 1.4)));
   curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
-  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; }
   applyRenderQuality();
 }
 
@@ -224,6 +234,7 @@ function pal(list, e, idx, out) {
   return out.copy(list[list.length - 1][idx]);
 }
 const zen = new THREE.Color(), hor = new THREE.Color(), glow = new THREE.Color(), sc = new THREE.Color(), tc = new THREE.Color();
+const lCol = new THREE.Color(), tc2 = new THREE.Vector3(), tc3 = new THREE.Vector3(), tc4 = new THREE.Vector3(), tc5 = new THREE.Vector3(); let dtEnv = 0;
 function grey(c, k) { const l = c.r * 0.3 + c.g * 0.55 + c.b * 0.15; return tc.setRGB(l * 0.92 * k, l * 0.96 * k, l * k); }
 function dirFor(h, maxEl) {
   const phi = Math.PI * (h - 5.5) / 15, el = maxEl * Math.cos(Math.PI * (h - 13) / 15);
@@ -233,6 +244,7 @@ let env = {};
 // frog chorus by the clock of the island: starts 19:30, full 21:00-04:00, fades out by 06:00
 const frogNight = (h) => (h >= 12 ? sm(19.5, 21, h) : 1 - sm(4, 6, h));
 function updateEnv(dt) {
+  dtEnv = dt;
   const h = S.hour;
   const sd = dirFor(h, 0.98), el = Math.asin(sd.y) * 57.3;
   const phase = (((S.day + h / 24) / 29.5) + 0.42) % 1;
@@ -264,10 +276,28 @@ function updateEnv(dt) {
   { const hzM = world.horizonMtn(Math.atan2(sd.z, sd.x)); U.uSunOccM.value = sm(hzM - 0.004, hzM + 0.008, Math.asin(sd.y)); }
   U.uSunOcc.value = sOcc; U.uMoonOcc.value = mOcc;
   // lights
-  if (el > -2.5) { sun.color.copy(sc); sun.intensity = 2.7 * sunInt * sOcc; sun.position.copy(sd); }
-  else { sun.color.setRGB(0.5, 0.62, 1.0); sun.intensity = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; sun.position.copy(md); }
-  const tgt = new THREE.Vector3(P.pos.x * 0.3, 0, world.zc0 * 0.7 + P.pos.z * 0.3);
-  sun.target.position.copy(tgt); sun.position.multiplyScalar(120).add(tgt);
+  let lI; const lDir = tc2.copy(el > -2.5 ? sd : md).normalize();
+  if (el > -2.5) { lCol.copy(sc); lI = 2.7 * sunInt * sOcc; }
+  else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; }
+  {
+    const A = SH.a, B = 1 - A;
+    SH.t += dtEnv;
+    const ang = Math.acos(Math.min(1, SH.dir[A].dot(lDir)));
+    if (!SH.init || ang > 0.2) { SH.init = true; SH.dir[A].copy(lDir); SH.dir[B].copy(lDir); SH.k = 1; SH.t = 0; SH.L[B].shadow.autoUpdate = false; } // first frame, sun <-> moon: no fade
+    else if (SH.k >= 1 && SH.t >= 4 && ang > 1e-4) { SH.dir[B].copy(lDir); SH.k = 0; SH.t = 0; SH.L[B].shadow.autoUpdate = true; }
+    let kk = 0;
+    if (SH.k < 1) { SH.k = Math.min(1, SH.k + dtEnv / 0.6); kk = SH.k * SH.k * (3 - 2 * SH.k); if (SH.k >= 1) { SH.a = B; SH.L[A].shadow.autoUpdate = false; kk = 0; } }
+    const a2 = SH.a, b2 = 1 - a2;
+    SH.L[a2].intensity = lI * (1 - kk); SH.L[b2].intensity = lI * kk;
+    const tgt = new THREE.Vector3(P.pos.x * 0.3, 0, world.zc0 * 0.7 + P.pos.z * 0.3);
+    for (let i = 0; i < 2; i++) {
+      const l = SH.L[i], d = SH.dir[i]; l.color.copy(lCol);
+      // the shadow box moves only by whole shadow-map texels (in the light's own frame): no crawling edges
+      const ts = 64 / (Q.shadows || 1024), rx = tc3.set(0, 1, 0).cross(d); if (rx.lengthSq() < 1e-6) rx.set(1, 0, 0); rx.normalize(); const ux = tc4.copy(d).cross(rx).normalize();
+      const pr0 = tgt.dot(rx), pu0 = tgt.dot(ux), snapT = tc5.copy(tgt).addScaledVector(rx, Math.round(pr0 / ts) * ts - pr0).addScaledVector(ux, Math.round(pu0 / ts) * ts - pu0);
+      l.target.position.copy(snapT); l.position.copy(d).multiplyScalar(120).add(snapT);
+    }
+  }
   hemi.color.copy(zen).lerp(hor, 0.45).lerp(tc.setRGB(0.09, 0.12, 0.26), night * 0.85);
   hemi.groundColor.setRGB(0.16, 0.17, 0.09).multiplyScalar(0.3 + 0.7 * day);
   hemi.intensity = (0.55 + 0.55 * day) * (1 - dk * 0.3) + U.uFlash.value * 3;
@@ -453,7 +483,7 @@ $('qual').addEventListener('click', (e) => {
   if (nk !== tierKey) { tierKey = nk; Q = tier(nk); rebuildSoon(); }
   syncUI();
 });
-$('camp').addEventListener('change', (e) => { S.camp = e.target.checked; save(); camp.setVisible(S.camp); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } applyRenderQuality(); });
+$('camp').addEventListener('change', (e) => { S.camp = e.target.checked; save(); camp.setVisible(S.camp); for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } applyRenderQuality(); });
 let photo = false;
 function setPhoto(v) { photo = v; document.body.classList.toggle('photo', v); closePanel(); }
 $('photo').addEventListener('click', (e) => { e.stopPropagation(); setPhoto(true); });
@@ -526,6 +556,7 @@ function frame(now) {
   const snakePts = snakes.birdPts();
   if (!(window.__island && window.__island.noDucks)) gulls.update(dt, gameTime, Object.assign({}, env, { snakes: snakePts, view: camera, cam: walkCam, ducks: ducks.list(), rain: W.rain, storm: W.storm, fx: wfx }));
   if (!(window.__island && window.__island.noDucks)) ducks.update(dt, gameTime, Object.assign({}, env, { snakes: snakePts, view: camera, cam: walkCam, avoid: gulls.occupied(), rain: W.rain, storm: W.storm, fx: wfx, calm: P.crouch > 0.5 || duckStill > 1.5, quack: (x, z, n, k) => audio.quack(x, z, n, k) }));
+  if (!(window.__island && window.__island.noFish)) fish.update(dt, gameTime, { cam: walkCam, view: camera, night: env.night, rain: W.rain, storm: W.storm, fx: wfx, splash: (p, v) => audio.splash(v * clamp(1 - p.distanceTo(camera.position) / 35, 0.1, 1)) });
   if (!(window.__island && window.__island.noDucks)) wfx.update(dt);
   // snakes notice only the walking player; the free camera and the auto flight are invisible to them
   if (showMarks && freeCam) {
@@ -571,6 +602,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
+  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, get fish() { return fish; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));

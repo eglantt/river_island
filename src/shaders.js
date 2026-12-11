@@ -458,7 +458,7 @@ export function skyMaterial() {
 // ---------- water ----------
 export function waterMaterial() {
   const m = new THREE.ShaderMaterial({
-    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]), transparent: true, fog: true,
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]), transparent: true, depthWrite: false, fog: true, // (11.12) no depth: the fish under it are drawn after it, tinted by the water
     vertexShader: /* glsl */`
       #include <fog_pars_vertex>
       varying vec3 vWp;
