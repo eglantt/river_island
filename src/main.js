@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.67 alpha';
+const VERSION = '0.0.68 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -267,8 +267,12 @@ function updateEnv(dt) {
   const c = W.cover, dk = W.dark;
   zen.lerp(grey(zen, 1 - dk * 0.6), c * 0.85); hor.lerp(grey(hor, 1.02 - dk * 0.5), c * 0.8); glow.multiplyScalar(1 - c * 0.6);
   const sunInt = sm(-2.5, 7, el) * (1 - 0.8 * dk - 0.12 * c);
+  // (0.0.68) in fog and under a closed sky the light comes from all round, not from the sun: the direct share (what
+  // casts shadows, glints on the water, shines through the leaves) drops — fog ~13%, overcast / rain ~25% — and as
+  // much goes to the sky light, so the scene keeps its brightness. Clear and partly cloudy are unchanged.
+  const kDir = 1 - Math.max(0.87 * W.mist, 0.75 * sm(0.55, 0.9, c)), kDiff = 1 - kDir;
   U.uZen.value.copy(zen); U.uHor.value.copy(hor); U.uGlow.value.copy(glow); U.uSunCol.value.copy(sc);
-  U.uSunVis.value = sm(-2.5, 5, el) * (1 - dk * 0.85);
+  U.uSunVis.value = sm(-2.5, 5, el) * (1 - dk * 0.85) * kDir;
   const day = sm(-6, 6, el);
   U.uCloudLit.value.copy(sc).multiplyScalar(sunInt * 1.1).add(tc.copy(zen).multiplyScalar(0.55)).add(tc.copy(hor).multiplyScalar(0.35 * day))
     .add(tc.setRGB(0.05, 0.06, 0.09).multiplyScalar(mBright * night)).multiplyScalar(1 - dk * 0.5);
@@ -282,6 +286,7 @@ function updateEnv(dt) {
   let lI; const lDir = tc2.copy(el > -2.5 ? sd : md).normalize();
   if (el > -2.5) { lCol.copy(sc); lI = 2.7 * sunInt * sOcc; }
   else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; }
+  const lOff = lI * kDiff * Math.max(0.15, lDir.y); lI *= kDir; // (0.0.68) the direct share; lOff goes to the sky light
   {
     const A = SH.a, B = 1 - A;
     SH.t += dtEnv;
@@ -303,7 +308,7 @@ function updateEnv(dt) {
   }
   hemi.color.copy(zen).lerp(hor, 0.45).lerp(tc.setRGB(0.09, 0.12, 0.26), night * 0.85);
   hemi.groundColor.setRGB(0.16, 0.17, 0.09).multiplyScalar(0.3 + 0.7 * day);
-  hemi.intensity = (0.55 + 0.55 * day) * (1 - dk * 0.3) + U.uFlash.value * 3;
+  hemi.intensity = (0.55 + 0.55 * day) * (1 - dk * 0.3) + U.uFlash.value * 3 + DIFF_G * (el > -2.5 ? 1 : 2) * lOff; // (0.0.68) the sun- or moonlight taken off the direct share
   U.uAmb.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.65);
   renderer.toneMappingExposure = 0.85 + 0.75 * night + 0.25 * dk;
   // fog
@@ -542,6 +547,7 @@ let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
 // (0.0.67) the wind's phases run on a frame at a time at the speed the wind has now (see U.uPhA in shaders.js), so the
 // wind slider and the weather change only how fast things swing from now on; they start again with the hourly wrap
 // of uTime, as the swings did before
+const DIFF_G = 0.8; // (0.0.68) how much of the direct sunlight taken off in fog / overcast is given back as sky light
 function windPhases(dg, wrap) {
   const A = U.uPhA.value, B = U.uPhB.value, G = U.uPhG.value, C = U.uPhC.value, W = U.uWP.value, w = U.uWind.value, d = U.uWindDir.value;
   if (wrap) { A.set(0, 0, 0, 0); B.set(0, 0, 0, 0); G.set(0, 0, 0, 0); C.set(0, 0, 0, 0); }
