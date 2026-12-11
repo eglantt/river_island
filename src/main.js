@@ -19,9 +19,8 @@ import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
-import { createDirector } from './director.js';
 
-const VERSION = '0.0.66 alpha';
+const VERSION = '0.0.65 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -50,25 +49,9 @@ const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast
 const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false, cap: 0 };
 let S = Object.assign({}, DEF);
 const SKEY = DEMO ? (DEMO.key || 'wind-demo-settings') : 'island-settings';
-// (0.0.66) the Windows screensaver opens the game with ?saver=1: its own settings come in the address (sound, volume,
-// day length, weather, frame limit), nothing is read from or saved to the game's own settings
-const SAVER = (() => { const q = new URLSearchParams(location.search); if (q.get('saver') !== '1') return null;
-  return { snd: q.get('snd') === '1', vol: +(q.get('vol') ?? 0.7), cycle: +(q.get('cycle') ?? 25), wx: q.get('wx') || 'auto', cap: +(q.get('cap') ?? 0), mon: +(q.get('mon') ?? 0) }; })();
-if (SAVER) {
-  const d = new Date();
-  Object.assign(S, { quality: 'high', camp: true, mode: 'fly', clock: false, fps: false, paused: false, cycle: SAVER.cycle > 0 ? SAVER.cycle : 25, volume: SAVER.snd ? SAVER.vol : 0, cap: SAVER.cap === 30 ? 30 : 0,
-    auto: SAVER.wx === 'auto', weather: SAVER.wx !== 'auto' && SAVER.wx in WEATHER ? SAVER.wx : 'clear', hour: d.getHours() + d.getMinutes() / 60 }); // the day starts at the real time of day
-  document.body.classList.add('saver');
-  const st = document.createElement('style'); st.textContent = 'body.saver > *:not(#gl):not(#saverFade){display:none!important} body.saver, body.saver *{cursor:none!important} #saverFade{position:fixed;inset:0;background:#000;pointer-events:none;z-index:99;opacity:1}';
-  document.head.append(st); const f = document.createElement('div'); f.id = 'saverFade'; document.body.append(f);
-  // any input ends the screensaver: a key, a click, the wheel, or the mouse moved more than 10 px
-  const quit = () => { try { window.ipc && window.ipc.postMessage('quit'); } catch (e) { /* not in the shell */ } };
-  let m0 = null; const t0 = performance.now();
-  addEventListener('mousemove', (e) => { if (performance.now() - t0 < 800) return; if (!m0) { m0 = [e.screenX, e.screenY]; return; } if (Math.hypot(e.screenX - m0[0], e.screenY - m0[1]) > 10) quit(); });
-  for (const ev of ['keydown', 'mousedown', 'wheel', 'touchstart', 'pointerdown']) addEventListener(ev, quit, { capture: true });
-} else try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
+try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
 S.seed = DEF.seed; // always the standard island (11.12): a number saved by an older version is ignored
-const save = () => { if (SAVER) return; try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* ignore */ } };
+const save = () => { try { localStorage.setItem(SKEY, JSON.stringify(S)); } catch (e) { /* ignore */ } };
 
 // ---------- renderer ----------
 const canvas = $('gl');
@@ -556,7 +539,7 @@ addEventListener('resize', () => applyRenderQuality());
 // ---------- loop ----------
 const dbs = new THREE.Vector2(); let hintT = 0;
 let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
-let capLast = 0, director = null;
+let capLast = 0;
 function frame(now) {
   // the frame limit: skip the refreshes in between (a 4 ms allowance, so a frame due a little early is not pushed to
   // the third refresh); dt below is the real time since the last drawn frame, so every speed stays as it was
@@ -570,7 +553,6 @@ function frame(now) {
     if (S.auto) { autoClock += (S.hour - prev + 24) % 24; if (autoClock > nextAuto) { autoClock = 0; nextAuto = 2 + Math.random() * 3.5; const opts = NEXT[S.weather]; let n = opts[Math.floor(Math.random() * opts.length)]; if (n === 'fog' && !(S.hour > 3 && S.hour < 9)) n = 'overcast'; S.weather = n; weatherRate = 1 / 40; if (!panel.hidden) syncUI(); } }
   }
   if (window.__island && window.__island.freeze) { /* debug camera */ }
-  else if (SAVER && world) { if (!director || director.world !== world) { director = createDirector({ world, camp, ducks, gulls, seed: 7 + SAVER.mon * 131 + Math.floor(Math.random() * 1e6), fade: $('saverFade') }); director.world = world; } director.update(dt, camera, env.night > 0.5 || S.hour < 6.5 || S.hour > 19.5); }
   else if (started || S.mode === 'fly' || freeCam) updatePlayer(dt); else { P.yaw += dt * 0.03; camera.position.copy(P.pos); camera.rotation.set(0.03, P.yaw, 0, 'YXZ'); }
   updateEnv(dt); lightning(dt);
   if (DEMO) DEMO.tick(dt);
@@ -648,7 +630,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  if (SAVER) { started = true; $('start').hidden = true; if (SAVER.snd) audio.init(); }
-  window.__island = { get renderer() { return renderer; }, get director() { return director; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, get fish() { return fish; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
+  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, get fish() { return fish; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));
