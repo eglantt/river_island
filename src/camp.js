@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { backpackParts } from './backpack.js';
 import { Acc, limbGeo, curveLimbGeo, blobGeo, sm } from './world.js';
 import { U, patch } from './shaders.js';
 import { rng } from './noise.js';
@@ -12,7 +13,9 @@ export function createCamp(world, Q, scene, coarse) {
   const obst = trunks.concat(world.bushList || [], world.rockList || []);
   let best = null, fb = null; // fb: the roomiest flat spot, if no spot meets every margin
   // tent door faces direction fa; the fire is ~4 m in front of it and ~1.2 m off the tent axis
-  const FD = 4.0, FO = 1.2 * (R() < 0.5 ? -1 : 1);
+  // the clearing is chosen by the world right after the trees (bushes and stones keep out of it)
+  const WS = world.campSpot;
+  const FD = 4.0, FO = WS ? WS.fo : 1.2 * (R() < 0.5 ? -1 : 1);
   const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
   // the fire keeps away from the trees: out from under the crown (~0.45 of the height) by 1.5 m more,
   // 2 m from bushes, 1 m from logs, stumps and stones; >= 0 when every margin is met
@@ -25,7 +28,7 @@ export function createCamp(world, Q, scene, coarse) {
     return Math.min(dTr, dBu, dOb) - Math.abs(H(fx, fz) - H(bx, bz)) * 3;
   };
   const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), s = fireRoom(fx, fz, bx, bz); if (s > fs) { fs = s; fa = a; } } return [fa, fs]; };
-  for (let t = 0; t < 900; t++) {
+  for (let t = 0; t < 900 && !WS; t++) {
     const x = (R() * 2 - 1) * world.irx * 0.9, z = world.zc0 + (R() * 2 - 1) * world.irz * 0.9;
     if (islandE(x, z) > 0.62) continue;
     const h = H(x, z); if (h < 0.5) continue;
@@ -43,8 +46,9 @@ export function createCamp(world, Q, scene, coarse) {
     const score = -flat * 4 + Math.min(clear, 6) * 0.3 - Math.abs(sp - 9) * 0.05 + Math.min(fsc, 3) * 0.2;
     if (!best || score > best.s) best = { x, z, s: score };
   }
+  if (WS) best = { x: WS.x, z: WS.z };
   if (!best) best = fb || { x: world.spawn[0] - 4, z: world.spawn[1] };
-  const [fa] = bestFire(best.x, best.z), firePos = (a) => fireAt(best.x, best.z, a);
+  const [fa] = WS ? [WS.fa] : bestFire(best.x, best.z), firePos = (a) => fireAt(best.x, best.z, a);
   const tentP = new THREE.Vector3(best.x, H(best.x, best.z), best.z);
   const fp = firePos(fa), fireP = new THREE.Vector3(fp[0], 0, fp[1]); fireP.y = H(fireP.x, fireP.z);
   const yaw = Math.atan2(Math.cos(fa), Math.sin(fa)); // tent local +z (door) -> direction fa
@@ -145,31 +149,16 @@ export function createCamp(world, Q, scene, coarse) {
       const bag = new THREE.CylinderGeometry(0.15, 0.15, 0.78, 14, 1); bag.rotateZ(Math.PI / 2); bag.translate(0, 0.2 + gl(0, -L / 2 + 0.3), -L / 2 + 0.3);
       inAcc.add(bag, (v) => (Math.abs(Math.abs(v.x) - 0.22) < 0.03 ? cStrap : (N.n2(v.x * 9, v.y * 9) > 0 ? cBag : cBag2)), () => 0);
       for (const sx of [-1, 1]) { const end = new THREE.CircleGeometry(0.15, 14); end.rotateY(sx * Math.PI / 2); end.translate(sx * 0.39, 0.2 + gl(0, -L / 2 + 0.3), -L / 2 + 0.3); inAcc.add(end, (v) => tmp.copy(cBag2).lerp(cBag, Math.hypot(v.y - 0.2, v.z + L / 2 - 0.3) * 5), () => 0); }
-      const px = 0.32 * (R() < 0.5 ? -1 : 1), pz = 0.15; /* well clear of the sloping roof (it is only ~0.55 m high at 0.8 m from the axis) */
-      // a soft rucksack: rounded body (superellipsoid), a bit narrower toward the top, bulging walls and creases;
-      // a domed lid flap, a rounded front pocket, two shoulder straps against the wall, a carry loop on top
-      const sgn = Math.sign(px);
-      const softBox = (w, h, d, e, wob = 0) => {
-        const g = new THREE.SphereGeometry(1, 20, 14), P = g.attributes.position;
-        const f = (v) => Math.sign(v) * Math.pow(Math.abs(v), e);
-        for (let i = 0; i < P.count; i++) {
-          const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
-          let X = f(x) * w / 2, Y = f(y) * h / 2, Z = f(z) * d / 2;
-          if (wob) { const k = 1 + wob * (Math.sin(Y * 23 + Z * 9) * 0.5 + Math.sin(Z * 31 - Y * 7) * 0.5); X *= k; Z *= 1 + wob * 0.5 * Math.sin(Y * 17); }
-          P.setXYZ(i, X, Y, Z);
-        }
-        g.computeVertexNormals(); return g;
-      };
-      const body = softBox(0.2, 0.46, 0.32, 0.45, 0.025); { const P = body.attributes.position;
-        for (let i = 0; i < P.count; i++) { const y = P.getY(i), k = 1 - 0.16 * (y + 0.23) / 0.46; P.setX(i, P.getX(i) * k + (P.getX(i) * -sgn < 0 ? 0 : 0.015 * Math.cos(y * 6))); P.setZ(i, P.getZ(i) * (0.93 + 0.07 * k)); }
-        body.computeVertexNormals(); body.translate(0, 0.25, 0); }
-      const flap = softBox(0.2, 0.06, 0.31, 0.5); { const P = flap.attributes.position;
-        for (let i = 0; i < P.count; i++) { const x = P.getX(i) * -sgn; if (x > 0) P.setY(i, P.getY(i) - x * x * 4.5); } flap.computeVertexNormals(); flap.translate(-sgn * 0.01, 0.48, 0); }
-      const pocket = softBox(0.07, 0.17, 0.21, 0.5, 0.02); pocket.translate(-sgn * 0.1, 0.2, 0);
-      const parts = [[body, cPack], [flap, cPack2], [pocket, cPack2]];
-      for (const zz of [-0.075, 0.075]) parts.push([curveLimbGeo([new THREE.Vector3(sgn * 0.085, 0.44, zz), new THREE.Vector3(sgn * 0.13, 0.34, zz * 1.1), new THREE.Vector3(sgn * 0.13, 0.17, zz * 1.2), new THREE.Vector3(sgn * 0.085, 0.07, zz * 1.3)], [0.011, 0.013, 0.013, 0.01], 5), cPack2]);
-      parts.push([curveLimbGeo([new THREE.Vector3(sgn * 0.04, 0.47, -0.04), new THREE.Vector3(sgn * 0.045, 0.52, 0), new THREE.Vector3(sgn * 0.04, 0.47, 0.04)], [0.007, 0.008, 0.007], 4), cPack2]);
-      for (const [g, c] of parts) { g.rotateZ(-sgn * 0.12); g.translate(px, gl(px, pz) + 0.02, pz); inAcc.add(g, () => c, () => 0); }
+      // the rucksack (backpack.js): a modern ~60 l trekking pack, sand coloured, standing on the tent's axis in front of
+      // the sleeping bag (under the ridge there is room for its 70 cm), its back to the bag, its front to the door
+      const px = 0.2 * (R() < 0.5 ? -1 : 1), pz = -L / 2 + 0.66, ry = (R() - 0.5) * 0.4;
+      for (const [g0, cf] of backpackParts()) {
+        // colours from the pack's own frame, before it is moved into place
+        const g = g0.index ? g0.toNonIndexed() : g0, P = g.attributes.position, v = new THREE.Vector3(), cols = new Float32Array(P.count * 3);
+        for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); const c = cf(v); cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b; }
+        g.rotateY(ry); g.translate(px, gl(px, pz) + 0.035, pz);
+        let k = 0; inAcc.add(g, () => { const c = tmp.setRGB(cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]); k++; return c; }, () => 0);
+      }
     }
     const inside = new THREE.Mesh(inAcc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'tentin', 0)); inside.receiveShadow = true;
     const tg = new THREE.Group(); tg.add(tent, poles, ropes, inside);

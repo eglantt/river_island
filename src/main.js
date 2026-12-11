@@ -19,7 +19,7 @@ import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.55 alpha';
+const VERSION = '0.0.56 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -83,7 +83,7 @@ function applyRenderQuality() {
   renderer.shadowMap.enabled = !!Q.shadows; sun.castShadow = !!Q.shadows;
   if (Q.shadows) {
     sun.shadow.mapSize.set(Q.shadows, Q.shadows); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-    const c = sun.shadow.camera; c.left = c.bottom = -42; c.right = c.top = 42;   // the island and the near bank both fit c.near = 1; c.far = 260; c.updateProjectionMatrix(); sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.04;
+    const c = sun.shadow.camera; c.left = c.bottom = -32; c.right = c.top = 32; c.near = 1; c.far = 260; c.updateProjectionMatrix(); sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.04;
   }
   if (Q.bloom) {
     if (!composer) {
@@ -265,7 +265,7 @@ function updateEnv(dt) {
   // lights
   if (el > -2.5) { sun.color.copy(sc); sun.intensity = 2.7 * sunInt * sOcc; sun.position.copy(sd); }
   else { sun.color.setRGB(0.5, 0.62, 1.0); sun.intensity = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; sun.position.copy(md); }
-  const tgt = new THREE.Vector3(P.pos.x * 0.45, 0, world.zc0 * 0.55 + P.pos.z * 0.45);
+  const tgt = new THREE.Vector3(P.pos.x * 0.3, 0, world.zc0 * 0.7 + P.pos.z * 0.3);
   sun.target.position.copy(tgt); sun.position.multiplyScalar(120).add(tgt);
   hemi.color.copy(zen).lerp(hor, 0.45).lerp(tc.setRGB(0.09, 0.12, 0.26), night * 0.85);
   hemi.groundColor.setRGB(0.16, 0.17, 0.09).multiplyScalar(0.3 + 0.7 * day);

@@ -455,6 +455,9 @@ export function buildWorld(seed, Q) {
   const FM = foliageMats(Q), cardAcc = new CardAcc(), bushCards = new CardAcc();
   const tint = (k = 1) => new THREE.Color(1, 1, 0.92).multiplyScalar((0.85 + R() * 0.3) * k);
   const trunks = [], rockList = []; // collision circles; rocks (grass-free zones)
+  let islandTrees = null, campSpot = null;
+  // nothing grows or lies on the camp: the tent with its guy lines and pegs, and the fire, plus a margin
+  const inCamp = (x, z, pad = 0) => !!campSpot && (Math.hypot(x - campSpot.x, z - campSpot.z) < 2.6 + pad || Math.hypot(x - campSpot.fx, z - campSpot.fz) < 1.6 + pad);
   const trunkAcc = new Acc(), leafAcc = new Acc(), rockAcc = new Acc(), bushAcc = new Acc();
   const onIsland = (x, z) => islandE(x, z) < 0.95 && H(x, z) > 0.2;
   const randIsland = (emax, tries = 200) => {
@@ -736,23 +739,51 @@ export function buildWorld(seed, Q) {
     trunks.push([x, z, 0.6, 'snag', 3]);
   }
   {
-    // the island always has one willow, one birch, one oak and a dead tree; in the standard world they stand
-    // exactly where they stood on «High» in 0.0.50, in any other world their places come from the seed
+    // the island always has one willow, one birch, one oak and a dead tree (11.12): the oak, the island's big tree,
+    // on high dry ground a third of the way along; the birch 10-14 m from it, slantwise along the island (not a line
+    // across it), past the middle and on the other side of the long axis; the willow on its own at the water's edge at
+    // the far end, leaning over the water; the dead tree on a side edge. Worked out from the shape of the island.
     sec(1);
-    const FIXED = seed === 20261124 ? [['willow', -1.19, -1.489], ['birch', 7.172, 4.224], ['oak', 0.159, -10.529], ['dead', -3.554, 10.256]] : null;
-    if (FIXED) for (const [k, x, z] of FIXED) tree(x, z, k);
-    else {
-      for (const kind of ['willow', 'birch', 'oak']) {
-        let s = null;
-        for (let t = 0; t < 60 && !s; t++) {
-          const c = randIsland(kind === 'willow' ? 0.9 : 0.75);
-          if (c && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 7.5)) s = c;
-        }
-        if (s) tree(s[0], s[1], kind);
+    {
+      const pts = [];
+      for (let x = -32; x <= 32; x += 0.5) for (let z = zc0 - 26; z <= zc0 + 26; z += 0.5) { const e = islandE(x, z), h = H(x, z); if (e < 0.8 && h > 0.3) pts.push([x, z, h, e]); }
+      let mx = 0, mzz = 0; for (const p of pts) { mx += p[0]; mzz += p[1]; } mx /= pts.length; mzz /= pts.length;
+      let sxx = 0, sxz = 0, szz = 0; for (const p of pts) { const a2 = p[0] - mx, c2 = p[1] - mzz; sxx += a2 * a2; sxz += a2 * c2; szz += c2 * c2; }
+      const ang = 0.5 * Math.atan2(2 * sxz, sxx - szz), ax0 = Math.cos(ang), az0 = Math.sin(ang);
+      const pr = (x, z) => (x - mx) * ax0 + (z - mzz) * az0, lat = (x, z) => -(x - mx) * az0 + (z - mzz) * ax0;
+      const L = Math.max(...pts.map((p) => Math.abs(pr(p[0], p[1]))));
+      let oak = null, bs = -1e9;
+      for (const p of pts) { const a2 = pr(p[0], p[1]), l = lat(p[0], p[1]); if (Math.abs(a2) < L * 0.2 || Math.abs(a2) > L * 0.55 || p[3] > 0.6 || Math.abs(l) < 2) continue; const sc = p[2] * 3 - Math.abs(Math.abs(a2) - L * 0.38) * 0.2; if (sc > bs) { bs = sc; oak = p; } }
+      if (!oak) oak = pts[0];
+      const oa = pr(oak[0], oak[1]), ol = lat(oak[0], oak[1]);
+      let bir = null; bs = -1e9;
+      for (const p of pts) {
+        const d = Math.hypot(p[0] - oak[0], p[1] - oak[1]); if (d < 10 || d > 14 || p[3] > 0.72) continue;
+        const a2 = pr(p[0], p[1]), l = lat(p[0], p[1]);
+        if (Math.sign(a2) === Math.sign(oa) && Math.abs(a2) > 1) continue;
+        if (Math.abs((a2 - oa) / d) < Math.cos(35 * Math.PI / 180) || Math.sign(l) === Math.sign(ol)) continue;
+        const sc = -Math.abs(d - 12) - p[3] * 3; if (sc > bs) { bs = sc; bir = p; }
       }
-      let s = null; // the dead tree near the island shore
-      for (let t = 0; t < 200 && !s; t++) { const c = randIsland(0.9, 50); if (c && islandE(c[0], c[1]) > 0.62 && trunks.every(([x, z]) => Math.hypot(x - c[0], z - c[1]) > 6)) s = c; }
-      if (s) tree(s[0], s[1], 'dead');
+      if (!bir) bir = pts.reduce((q, p) => (Math.abs(Math.hypot(p[0] - oak[0], p[1] - oak[1]) - 12) < Math.abs(Math.hypot(q[0] - oak[0], q[1] - oak[1]) - 12) ? p : q), pts[0]);
+      let wil = null; bs = -1e9;
+      for (let x = -32; x <= 32; x += 0.5) for (let z = zc0 - 26; z <= zc0 + 26; z += 0.5) {
+        const h = H(x, z), e = islandE(x, z); if (h < 0.15 || h > 0.45 || e < 0.82 || e > 1.02) continue;
+        if (tbFrame(x, z)[0] > 0.2 && tbQ(x, z) < 2.5) continue;
+        if (Math.hypot(x - oak[0], z - oak[1]) < 15 || Math.hypot(x - bir[0], z - bir[1]) < 15) continue;
+        const a2 = pr(x, z); if (Math.sign(a2) === Math.sign(oa)) continue;
+        const sc = Math.abs(a2) - Math.abs(lat(x, z)) * 0.3; if (sc > bs) { bs = sc; wil = [x, z]; }
+      }
+      let dead = null; bs = -1e9;
+      for (let x = -32; x <= 32; x += 0.5) for (let z = zc0 - 26; z <= zc0 + 26; z += 0.5) {
+        const h = H(x, z), e = islandE(x, z); if (h < 0.25 || e < 0.7 || e > 0.92) continue;
+        const ds = [oak, bir, wil].filter(Boolean).map((q) => Math.hypot(x - q[0], z - q[1])); if (Math.min(...ds) < 8 || ds[0] < 10) continue;
+        const a2 = pr(x, z), l = lat(x, z); if (Math.sign(a2) !== Math.sign(oa) || Math.abs(a2) > L * 0.6 || Math.sign(l) === Math.sign(ol)) continue;
+        const sc = Math.abs(l) + Math.min(...ds) * 0.2 - Math.abs(Math.abs(a2) - L * 0.35) * 0.3; if (sc > bs) { bs = sc; dead = [x, z]; }
+      }
+      tree(oak[0], oak[1], 'oak'); tree(bir[0], bir[1], 'birch');
+      if (wil) { const ox = wil[0] - mx, oz = wil[1] - mzz, ol2 = Math.hypot(ox, oz) || 1; tree(wil[0], wil[1], 'willow', new V3(ox / ol2 * 0.3, 1, oz / ol2 * 0.3)); }
+      if (dead) tree(dead[0], dead[1], 'dead');
+      islandTrees = { oak, bir, wil, dead };
     }
     // wind demo only: two poplars on the meadow of the far bank (there are no poplars in the game)
     if (Q.wind2) for (const [xx, dd] of [[14, 5], [19.5, 6.5]]) { const sd = -cliffSide, zz = mz(xx) + sd * (hwAt(xx) + dd); tree(xx, zz, 'poplar'); demoPts.push([xx, zz, 'poplar']); }
@@ -867,12 +898,42 @@ export function buildWorld(seed, Q) {
       }
       im.userData.leaf = true; im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.castShadow = true; im.receiveShadow = true; group.add(im);
     }
+    // the camp's clearing, chosen right after the trees (before bushes and stones, which keep out of it): flat open
+    // ground, the tent 2.8 m clear of trunks, the fire ~4 m in front of the door and well out from under every crown
+    {
+      const Rc = stream(4242), FD = 4.0, FO = 1.2 * (Rc() < 0.5 ? -1 : 1);
+      const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
+      const trs = trunks.filter((q) => q[4]), sp0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
+      const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.8 ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot(q[0] - fx, q[1] - fz) - (q[4] * 0.45 + 1.5))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
+      const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), sc = fireRoom(fx, fz, bx, bz); if (sc > fs) { fs = sc; fa = a; } } return [fa, fs]; };
+      let best = null;
+      for (let pass = 0; pass < 3 && !best; pass++) {
+        const tMar = [3.4, 2.8, 2.2][pass], fMin = [0.5, 0, -0.8][pass];
+        for (let t = 0; t < 900; t++) {
+          const x = (Rc() * 2 - 1) * irx * 0.9, z = zc0 + (Rc() * 2 - 1) * irz * 0.9;
+          if (islandE(x, z) > 0.62) continue;
+          const h = H(x, z); if (h < 0.5) continue;
+          let flat = 0; for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [1.5, 1.5], [-1.5, -1.5]]) flat += Math.abs(H(x + dx, z + dz) - h);
+          if (flat > 1.05) continue;
+          const dT = Math.min(1e9, ...trunks.map(([tx, tz, r]) => Math.hypot(tx - x, tz - z) - r));
+          if (dT < tMar) continue;
+          // the tent itself out from under the crowns too
+          if (trs.some((q) => Math.hypot(q[0] - x, q[1] - z) < q[4] * 0.4 + 1.2)) continue;
+          const [fa, fsc] = bestFire(x, z); if (fsc < fMin) continue;
+          const spd = Math.hypot(sp0[0] - x, sp0[1] - z);
+          const score = -flat * 4 + Math.min(dT, 6) * 0.3 - Math.abs(spd - 9) * 0.05 + Math.min(fsc, 3) * 0.3;
+          if (!best || score > best.s) best = { x, z, s: score, fa };
+        }
+      }
+      if (best) { const [fx, fz] = fireAt(best.x, best.z, best.fa); campSpot = { x: best.x, z: best.z, fa: best.fa, fo: FO, fx, fz }; }
+    }
     // bushes (their places from their own stream, the cards of each bush from the bush's own stream)
     sec(3);
     const nB = 9 + Math.floor(R() * 7);
     for (let i = 0; i < nB; i++) {
       const c = randIsland(0.9); if (!c) continue;
       const [x, z] = c, g0 = H(x, z), col = C(leafCols.bush[Math.floor(R() * 4)]), k = 3 + Math.floor(R() * 4), sz = 0.6 + R() * 0.6;
+      if (inCamp(x, z, sz + 1.5)) continue;
       bushList.push([x, z, sz * 0.9]);
       const keepB = Rsrc; Rsrc = stream(200 + i);
       if (WCTX.on) WCTX.cur = { rx: x, rz: z, ry: g0, H: sz * 1.4, sp: 6, hang: 0, trunk: true };
@@ -894,6 +955,7 @@ export function buildWorld(seed, Q) {
       for (let t = 0; t < 80 && !c; t++) { const q = randIsland(1.25, 50); if (q && islandE(q[0], q[1]) > 0.78) c = q; }
       if (!c) continue;
       const [x, z] = c, g0 = H(x, z), r = 0.25 + R() * 0.7, cc = new THREE.Vector3(x, g0 + r * 0.15, z);
+      if (inCamp(x, z, r + 1.5)) continue;
       cc.y -= r * 0.25; rockAcc.add(rockGeo(cc, r, 0.5 + R() * 0.3), rockCol(cRock), () => 0); rockList.push([x, z, r * 1.2]);
     }
   }
@@ -932,13 +994,15 @@ export function buildWorld(seed, Q) {
     for (let i = 0, made = 0; i < 60 && made < nBo; i++) {
       const c = randIsland(0.75); if (!c) continue;
       if (trunks.some(([tx, tz]) => Math.hypot(tx - c[0], tz - c[1]) < 3.2)) continue;
+      if (inCamp(c[0], c[1], 3.2)) continue;
       const r = 0.6 + R() * 0.9; boulder(c[0], c[1], r); made++;
       const extra = R() < 0.45 ? 1 + Math.floor(R() * 2) : 0;
-      for (let k = 0; k < extra; k++) { const a = R() * 6.28, dd = r + 0.4 + R() * 0.6, x = c[0] + Math.cos(a) * dd, z = c[1] + Math.sin(a) * dd; if (onIsland(x, z)) boulder(x, z, 0.3 + R() * 0.4); }
+      for (let k = 0; k < extra; k++) { const a = R() * 6.28, dd = r + 0.4 + R() * 0.6, x = c[0] + Math.cos(a) * dd, z = c[1] + Math.sin(a) * dd; if (onIsland(x, z) && !inCamp(x, z, 1.4)) boulder(x, z, 0.3 + R() * 0.4); }
     }
     for (let i = 0; i < 55; i++) {
       const c = randIsland(1.05, 30); if (!c) continue;
       const r = 0.06 + R() * 0.14, cc = new THREE.Vector3(c[0], H(c[0], c[1]) - r * 0.1, c[1]);
+      if (inCamp(c[0], c[1], 1.0)) continue;
       rockAcc.add(rockGeo(cc, r, 0.5), rockCol(cB2), () => 0); rockList.push([c[0], c[1], r * 1.2]);
     }
     // stones on the tail bar: a few washed cobbles along it, some in a small group at the waterline, one or two bigger
@@ -1100,10 +1164,12 @@ export function buildWorld(seed, Q) {
       for (let t = 0; t < 12; t++) {
         const c = randIsland(0.97, 1); if (!c) continue;
         const [x, z] = c, h = H(x, z); if (h < 0.3 + N.n2(x * 0.4, z * 0.4) * 0.1) continue;
-        if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || rockList.some(([rx, rz, r]) => Math.hypot(rx - x, rz - z) < r)) continue;
+        // the grass grows up to the stone itself (the list radius has a 20% margin), shorter right at its foot
+        let rk = 9; for (const [rx, rz, r] of rockList) { const q = Math.hypot(rx - x, rz - z) / r; if (q < rk) rk = q; }
+        if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || rk < 0.72) continue;
         const patchy = N.n2(x * 0.25, z * 0.25);
         d.position.set(x, h - 0.03, z); d.rotation.set(0, R() * 6.28, 0);
-        const hs = (0.22 + R() * 0.3) * (0.8 + 0.5 * sm(-0.3, 0.6, patchy)) * sm(0.2, 0.55, h);
+        const hs = (0.22 + R() * 0.3) * (0.8 + 0.5 * sm(-0.3, 0.6, patchy)) * sm(0.2, 0.55, h) * (0.5 + 0.5 * sm(0.72, 1.25, rk));
         d.scale.set(0.8 + R() * 0.6, hs, 1);
         return tint.setHSL(0.22 + (R() - 0.5) * 0.05 + patchy * 0.02, 0.5, 0.42 + R() * 0.16).multiplyScalar(2.2);
       }
@@ -1476,8 +1542,8 @@ export function buildWorld(seed, Q) {
       list.forEach(([m4, c], i) => { m.setMatrixAt(i, m4); m.setColorAt(i, c); });
       m.count = list.length; m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; m.frustumCulled = false; group.add(m); return m;
     };
-    // the trees near the water (within 30 m of it, around the island's reach) cast shadows, the rest do not
-    const castsShadow = (r) => Q.shadows && r[2] < 30 && Math.abs(r[0].elements[12]) < 110;
+    // the bank forest casts no shadows (the shadow area covers the island; tried in 0.0.55 and rolled back)
+    const castsShadow = () => false;
     const pairL = (trunkGeo, folGeo, list) => {
       const out = [];
       for (const cast of [true, false]) {
@@ -1721,7 +1787,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland };
+  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees };
 }
 
 export function disposeGroup(g) {

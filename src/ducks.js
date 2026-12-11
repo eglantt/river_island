@@ -264,16 +264,38 @@ export function createDucks(world, Q, scene) {
     const order = ducks.map((k, i) => i).sort((a, b) => (ducks[b].p.x * ax + ducks[b].p.z * az) - (ducks[a].p.x * ax + ducks[a].p.z * az));
     for (const i of order) { ducks[i].fly.delay = delay; delay += 0.5 + R() * 1.5; }
   }
+  // up from the shore: every duck on land takes off where it stands, away from the player (a heading clear of trees),
+  // the ones on the water as in any flight; they come down on the water somewhere else
+  function flushFromLand(cam, env) {
+    const L = leader;
+    const f = pickSpot(L.p, { cam, away: new V(L.p.x - cam.x, 0, L.p.z - cam.z) });
+    if (!f) return;
+    startFlight(f); L.wary = 30 + R() * 20; L.fleeFrom = new V(cam.x, 0, cam.z);
+    let delay = 0;
+    for (const k of ducks) {
+      if (!k.sh || k.sh.ph === 'go') { k.sh = null; continue; }
+      const x = k.p.x, z = k.p.z, a0 = Math.atan2(-(z - cam.z), x - cam.x);
+      let yaw = a0;
+      for (const da of DIRS) {
+        const a = a0 + da, dx = Math.cos(a), dz = -Math.sin(a);
+        if (!world.trunks.some((tr) => { const rx = tr[0] - x, rz = tr[1] - z, al = rx * dx + rz * dz; return al > -1 && al < 16 && Math.abs(rx * dz - rz * dx) < 3; })) { yaw = a; break; }
+      }
+      k.sh = null; k.yaw = yaw;
+      k.fly.ph = 'takeoff'; k.fly.t = -delay; k.fly.ground = true; k.fly.o = { x, y: Math.max(0, H(x, z)), z, yaw };
+      delay += 0.15 + R() * 0.45;
+    }
+  }
   // landing run from the current speed down to the slide speed in TN() s
   const landDist = (v0) => integ((s2) => lerpN(v0, LW.vT, sm(0, TN(), s2)), TN());
   function flyStep(k, i, dt, t, env) {
     const F = k.fly, b = birds[i], kind = b.kind;
     F.t += dt;
     if (F.ph === 'takeoff') {
-      const r = duckTakeoff(kind, GP, F.t, F.o, true);
-      const K = GP.duckT / 4, fx = env.fx, cy = Math.cos(F.o.yaw), sy = -Math.sin(F.o.yaw);
+      if (F.t < 0) { const p0 = basePose(kind, 'stand'); p0.onGround = 1; p0.neck = p0.neck.map((v2, j) => v2 + (j === 0 ? 12 : 0)); show(b, p0, F.o.x, F.o.y, F.o.z, F.o.yaw); return; }   // waiting its turn, head up
+      const r = duckTakeoff(kind, GP, F.t, F.o, !F.ground);
+      const K = GP.duckT / 4, fx = F.ground ? null : env.fx, cy = Math.cos(F.o.yaw), sy = -Math.sin(F.o.yaw);
       // the push off the water: a burst from under the body, a wide ring and foam
-      if (!F.rip && F.t > 0.42 * K) {
+      if (!F.rip && F.t > 0.42 * K && !F.ground) {
         F.rip = 1; env.ripple(F.o.x, F.o.z, 0.5); if (env.splash) env.splash(new V(F.o.x, 0, F.o.z), 0.9);
         if (fx) { fx.splash(F.o.x, F.o.z, 2.2); fx.spray(F.o.x, 0, F.o.z, 14, 1.8, 0.5); fx.ring(F.o.x, F.o.z, 0.12, 1.1, 2.4, 0.6); fx.ring(F.o.x, F.o.z, 0.08, 0.38, 1.3, 0.55, 1); }
       }
@@ -290,7 +312,7 @@ export function createDucks(world, Q, scene) {
       k.p.set(r.pos[0], 0, r.pos[2]);
       if (F.t >= GP.duckT) {
         // speed at the end of the run: the last step of the takeoff path
-        const r2 = duckTakeoff(kind, GP, F.t - 0.05, F.o, true);
+        const r2 = duckTakeoff(kind, GP, F.t - 0.05, F.o, !F.ground);
         F.ph = 'cruise'; F.t = 0; F.x = r.pos[0]; F.y = r.pos[1]; F.z = r.pos[2]; F.yaw = F.o.yaw;
         F.v = Math.hypot(r.pos[0] - r2.pos[0], r.pos[2] - r2.pos[2]) / 0.05; F.ft = 0;
       }
@@ -495,13 +517,15 @@ export function createDucks(world, Q, scene) {
     if (S.ph === 'out' || S.ph === 'back' || S.ph === 'move') {
       // walking: out of the water (floating -> wading -> walking), back into it, or a few steps on land
       const A = S.ph === 'out' ? S.entry : S.ph === 'back' ? S.spot : S.from, B2 = S.ph === 'out' ? S.spot : S.ph === 'back' ? S.entry : S.to;
-      const D = Math.max(0.05, Math.hypot(B2.x - A.x, B2.z - A.z)), vw = walkSpeed(kind) * (S.fast ? 1.8 : 1);
+      // alarmed: a quick run back to the water (~1.1 m/s, quick short steps), not the usual walk
+      const D = Math.max(0.05, Math.hypot(B2.x - A.x, B2.z - A.z)), vw = S.fast ? 1.1 : walkSpeed(kind);
       S.s = (S.s || 0) + vw * dt; const u = Math.min(1, S.s / D);
       const x = lerpN(A.x, B2.x, u), z = lerpN(A.z, B2.z, u), yawT = Math.atan2(-(B2.z - A.z), B2.x - A.x);
       // the heading turns into the way first (no sideways sliding)
       let dy = yawT - (S.yaw === undefined ? yawT : S.yaw); dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       S.yaw = (S.yaw === undefined ? yawT : S.yaw) + Math.max(-3 * dt, Math.min(3 * dt, dy));
-      const wp = walkPose(kind, GP, S.s / walkSpeed(kind)).p; wp.onGround = 1;
+      const wp = walkPose(kind, GP, S.s / walkSpeed(kind) * (S.fast ? 0.75 : 1)).p; wp.onGround = 1;
+      if (S.fast) { wp.pitch += 10; wp.tail += 6; wp.neck = wp.neck.map((v2, j) => v2 + (j === 0 ? 8 : 0)); }
       const hh = H(x, z), wet2 = sm(-0.015, SWIM + 0.02, hh);   // 1: afloat
       const sw = basePose(kind, 'swim'); paddleFeet(sw, S.s * 2, 1);
       let pose = wet2 > 0.01 ? blend(normalize(b.sp, wp), normalize(b.sp, sw), wet2) : wp;
@@ -653,6 +677,12 @@ export function createDucks(world, Q, scene) {
       }
     }
     const alertNow = cam && dmin < 10 + 2 * (N.n2(t * 0.03, 8.1) * 0.5 + 0.5) + (L.wary > 0 ? 3 : 0);
+    // ducks on land with the player coming: the alarm calls start on the shore already
+    L.alarmQ = Math.max(0, (L.alarmQ || 0) - dt);
+    const onLand = ducks.filter((k) => k.sh && k.sh.ph !== 'go');
+    if (alertNow && onLand.length && L.alarmQ <= 0 && env.quack) { L.alarmQ = 25; env.quack(onLand[0].p.x, onLand[0].p.z, 4 + Math.floor(R() * 4), 1); }
+    // by day a player right next to them sends the ducks on land straight up into the air (at night they run to the water)
+    if (cam && !night && L.st !== 'fly' && onLand.some((k) => Math.hypot(k.p.x - cam.x, k.p.z - cam.z) < 5)) flushFromLand(cam, env);
     L.alert = approach(L.alert, alertNow || L.st === 'flee' ? 1 : 0, dt * (alertNow ? 2 : 0.3));
     // ---- states
     L.stT -= dt;
