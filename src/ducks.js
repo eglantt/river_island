@@ -496,22 +496,23 @@ export function createDucks(world, Q, scene) {
   // places side by side along the shore, a little apart (closer at night)
   // (11.12) a walk on land must not go through a trunk, a log, a stone, a stump or a bush: a straight leg is clear
   // when every point of it keeps 0.3 m from them (circles of the world lists)
-  const legClear = (a, b) => {
+  const legClear = (a, b, others) => {
     const d = Math.hypot(b.x - a.x, b.z - a.z), nS = Math.max(1, Math.ceil(d / 0.15));
     for (let j = 0; j <= nS; j++) {
       const x = lerpN(a.x, b.x, j / nS), z = lerpN(a.z, b.z, j / nS);
       if (near(world.trunks, x, z, 0.3) || near(world.rockList, x, z, 0.3) || near(world.bushList, x, z, 0.3)) return false;
+      if (others && j < nS && others.some((q2) => Math.hypot(q2.x - x, q2.z - z) < 0.45)) return false;   // the others' places on the way
     }
     return true;
   };
   // the way from the water to a place: straight, or round an obstacle through one point to the side; null: no way
-  const landWay = (en, sp) => {
-    if (legClear(en, sp)) return [en, sp];
+  const landWay = (en, sp, others) => {
+    if (legClear(en, sp, others)) return [en, sp];
     const dx = sp.x - en.x, dz = sp.z - en.z, d = Math.hypot(dx, dz) || 1, sx = -dz / d, sz = dx / d;
     for (const off of [1, -1, 1.6, -1.6, 2.3, -2.3, 3, -3]) for (const t of [0.5, 0.35, 0.65]) {
       const via = new V(en.x + dx * t + sx * off, 0, en.z + dz * t + sz * off);
       if (H(via.x, via.z) > 0.6) continue;
-      if (legClear(en, via) && legClear(via, sp)) return [en, via, sp];
+      if (legClear(en, via, others) && legClear(via, sp, others)) return [en, via, sp];
     }
     return null;
   };
@@ -522,7 +523,7 @@ export function createDucks(world, Q, scene) {
     const pick = ducks.map((k, i) => i).filter((i) => !ducks[i].fly && !ducks[i].sh).sort(() => R() - 0.5).slice(0, m);
     const sp = nightV ? 0.62 : 0.8;
     const SL = [[0, 0], [1, 0], [-1, 0], [0.5, 0.9], [-0.5, 0.9], [1.5, 0.9], [-1.5, 0.9], [2, 0], [-2, 0], [0, 1.8], [1, 1.8], [-1, 1.8], [2.5, 0.9], [-2.5, 0.9], [3, 0], [-3, 0], [2, 1.8], [-2, 1.8], [0.5, 2.7], [-0.5, 2.7], [3.5, 0.9], [-3.5, 0.9], [4, 0], [-4, 0]];
-    let used = 0, sent = 0, wait = 0;
+    let used = 0, sent = 0, wait = 0; const entries = [], takenSp = [];
     const yawIn = Math.atan2(-inl.z, inl.x);
     for (const i of pick) {
       let slot = null, lat = 0, way = null, en = null;
@@ -532,8 +533,10 @@ export function createDucks(world, Q, scene) {
         // its own way in: an entry beside the others' (not in file), and a walk clear of the logs and stones
         const e2 = s0.entry.clone().addScaledVector(side, a * sp * 0.9);
         if (H(e2.x, e2.z) > SWIM) e2.copy(s0.entry);
-        const w2 = landWay(e2, p); if (!w2) continue;
-        p.y = H(p.x, p.z); slot = p; lat = a * sp; way = w2; en = e2;
+        // entries at least 0.6 m apart (side by side, never in one spot)
+        for (let tr = 0; tr < 8 && entries.some((q2) => Math.hypot(q2.x - e2.x, q2.z - e2.z) < 0.6); tr++) { const sh2 = (tr % 2 ? -1 : 1) * (0.35 + 0.3 * Math.floor(tr / 2)); const e3 = e2.clone().addScaledVector(side, sh2); if (H(e3.x, e3.z) < SWIM) e2.copy(e3); }
+        const w2 = landWay(e2, p, takenSp); if (!w2) continue;
+        p.y = H(p.x, p.z); slot = p; lat = a * sp; way = w2; en = e2; entries.push(e2); takenSp.push(p);
       }
       if (!slot) break;
       wait += sent ? 1 + R() * 3 : 0;   // one after another, 1-4 s apart
@@ -567,7 +570,16 @@ export function createDucks(world, Q, scene) {
       const A = path[S.leg], B2 = path[S.leg + 1];
       // alarmed: a quick run back to the water (~1.1 m/s, quick short steps), not the usual walk
       const D = Math.max(0.05, Math.hypot(B2.x - A.x, B2.z - A.z)), vw = S.fast ? 1.1 : walkSpeed(kind);
-      S.s = (S.s || 0) + vw * dt; const u = Math.min(1, S.s / D);
+      // (11.12) another duck right ahead on the way (within 0.5 m): wait, stepping on the spot, up to 3 s
+      {
+        const cu = Math.min(1, (S.s || 0) / D), cx = lerpN(A.x, B2.x, cu), cz = lerpN(A.z, B2.z, cu), fx2 = (B2.x - A.x) / D, fz2 = (B2.z - A.z) / D;
+        const blocked = ducks.some((o) => { if (o === k || (o.fly && o.fly.ph !== 'spread')) return false; const ox = o.p.x - cx, oz = o.p.z - cz, ah = ox * fx2 + oz * fz2; return ah > 0.05 && ah < 0.65 && Math.abs(ox * fz2 - oz * fx2) < 0.42; });
+        S.hold = blocked && !S.fast ? (S.hold || 0) + dt : 0;
+      }
+      if (!(S.hold > 0 && S.hold < 6)) S.s = (S.s || 0) + vw * dt;
+      // a long wait means the two are in each other's way: the later of the two stays put, the other may pass
+      if (S.hold > 1.5) { const o = ducks.find((o2) => o2 !== k && o2.sh && (o2.sh.ph === 'out' || o2.sh.ph === 'back' || o2.sh.ph === 'move') && (o2.sh.hold || 0) > 1.5 && Math.hypot(o2.p.x - k.p.x, o2.p.z - k.p.z) < 0.8); if (o && (o.sh.wait || 0) > (S.wait || 0)) S.hold = 6; }
+      const u = Math.min(1, S.s / D);
       const x = lerpN(A.x, B2.x, u), z = lerpN(A.z, B2.z, u), yawT = Math.atan2(-(B2.z - A.z), B2.x - A.x);
       // the heading turns into the way first (no sideways sliding)
       let dy = yawT - (S.yaw === undefined ? yawT : S.yaw); dy = Math.atan2(Math.sin(dy), Math.cos(dy));
@@ -587,7 +599,7 @@ export function createDucks(world, Q, scene) {
       if (u >= 1) {
         S.leg = 0;
         if (S.ph === 'out') { S.ph = 'stay'; S.t = 0; S.s = 0; S.actT = 0; S.prev = cap(b); S.bl = 0; }
-        else if (S.ph === 'move') { S.spot.copy(S.to); S.ph = 'stay'; S.s = 0; S.actT = 0; S.act = S.night ? 'sleepSit' : 'idle'; S.prev = cap(b); S.bl = 0; S.yaw0 = S.yaw; }
+        else if (S.ph === 'move') { S.spot.copy(S.to); S.way = landWay(S.entry, S.spot, null) || [S.entry, S.spot]; S.ph = 'stay'; S.s = 0; S.actT = 0; S.act = S.night ? 'sleepSit' : 'idle'; S.prev = cap(b); S.bl = 0; S.yaw0 = S.yaw; }
         else { k.sh = null; k.v.set(0, 0, 0); k.act = 'swim'; k.actT = 3 + R() * 6; }
       }
       return;
@@ -869,6 +881,22 @@ export function createDucks(world, Q, scene) {
     const sleeping = L.st === 'sleep', fleeing = L.st === 'flee', alert = L.alert, rest = sleeping || L.st === 'hide';
     const side = new V(-leader.dir.z, 0, leader.dir.x);
     // look direction toward the player (alert heads turn to him now and then)
+    // (11.12) never through one another on the water: two closer than 0.45 m are eased apart (only into water)
+    {
+      const onW = (k) => !(k.fly && k.fly.ph !== 'spread') && (!k.sh || k.sh.ph === 'go');
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        const a = ducks[i], c = ducks[j], wa = onW(a), wc = onW(c);
+        if ((a.fly && a.fly.ph !== 'spread') || (c.fly && c.fly.ph !== 'spread') || (!wa && !wc)) continue;
+        const dx = a.p.x - c.p.x, dz = a.p.z - c.p.z, d = Math.hypot(dx, dz), r = 0.45;
+        if (d < r) {
+          // two swimmers share the step; a swimmer next to one walking or standing ashore makes all the room itself
+          const ux = d > 1e-4 ? dx / d : Math.cos(i * 2.4), uz = d > 1e-4 ? dz / d : Math.sin(i * 2.4), m0 = Math.min(r - d, 0.6 * dt + (r - d) * 0.5);
+          const ka = wa && wc ? 0.5 : wa ? 1 : 0, kc = wa && wc ? 0.5 : wc ? 1 : 0;
+          if (ka && H(a.p.x + ux * m0 * ka, a.p.z + uz * m0 * ka) < -0.08) { a.p.x += ux * m0 * ka; a.p.z += uz * m0 * ka; }
+          if (kc && H(c.p.x - ux * m0 * kc, c.p.z - uz * m0 * kc) < -0.08) { c.p.x -= ux * m0 * kc; c.p.z -= uz * m0 * kc; }
+        }
+      }
+    }
     for (let i = 0; i < n; i++) {
       const k = ducks[i];
       // in the air, or on the shore: own motion, not the flock's swimming

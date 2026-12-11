@@ -40,18 +40,20 @@ export function createFish(world, Q, scene) {
   group.add(carpM, roachM);
 
   // ---- places in the water round the island ----
-  const deepPts = [], feedPts = [], reedPts = [], roachPts = [];
+  const deepPts = [], feedPts = [], reedPts = [], roachPts = [], flatPts = [];
   for (let x = -45; x <= 80; x += 1.5) for (let z = world.zc0 - 36; z <= world.zc0 + 36; z += 1.5) {
     const d = depthAt(x, z), e = world.islandE(x, z); if (d <= 0) continue;
     if (d > 1.8 && e < 2.6) deepPts.push([x, z]);
     if (d > 0.6 && d < 1.1 && e < 2.0) feedPts.push([x, z]);   // (11.12) feeding at the surface only over 0.6-1.1 m: the water is clear enough there
     if (d > 0.5 && d < 1.6 && e < 1.7) roachPts.push([x, z]);
+    if (d > 0.45 && d < 0.8 && e < 1.6) flatPts.push([x, z]);   // warm flats round the island
   }
   for (const [bx, bz, br] of world.reedBeds) {
     if (world.islandE(bx, bz) > 1.8) continue;
     for (let k = 0; k < 10; k++) { const a = k / 10 * 6.283, r = br + 1.5 + R() * 1.5, x = bx + Math.cos(a) * r, z = bz + Math.sin(a) * r, d = depthAt(x, z); if (d > 0.45 && d < 0.95) reedPts.push([x, z]); }
   }
   if (!deepPts.length) deepPts.push(...feedPts);
+  reedPts.push(...flatPts);   // (11.12) the shallows: by the reeds and on the flats
   if (!reedPts.length) reedPts.push(...feedPts);
   // a straight swim between two points stays in water at least 0.5 m deep
   const clearPath = (x0, z0, x1, z1) => { const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 1.5); for (let i = 1; i <= n; i++) { const t = i / n; if (depthAt(lerp(x0, x1, t), lerp(z0, z1, t)) < 0.5) return false; } return true; };
@@ -93,11 +95,12 @@ export function createFish(world, Q, scene) {
     if (G.modeT <= 0) {
       // next mode: by day the school rises to feed or comes to the reeds now and then; at night, in rain or storm it stays deep
       const was = G.mode; let m = 'deep';
-      if (!night && !wet && was === 'deep') { const r = R(); m = r < 0.55 ? 'feed' : r < 0.85 ? 'reed' : 'deep'; }
-      else if (!night && !wet && was === 'feed') m = R() < 0.35 ? 'reed' : 'deep';
+      // (11.12) by day the school is mostly to be seen: in the shallows or feeding at the surface (≥ ~60% of the time)
+      if (!night && !wet && was === 'deep') { const r = R(); m = r < 0.45 ? 'feed' : r < 0.9 ? 'reed' : 'deep'; }
+      else if (!night && !wet && was === 'feed') m = R() < 0.5 ? 'reed' : 'deep';
       else if (!night && was === 'reed') m = 'deep';
       else if (night && was === 'deep' && R() < 0.15) m = 'reed';
-      G.mode = m; G.modeT = m === 'deep' ? 40 + R() * 80 : m === 'feed' ? 30 + R() * 90 : m === 'reed' ? 40 + R() * 50 : 30;
+      G.mode = m; G.modeT = m === 'deep' ? (night || wet ? 40 + R() * 80 : 20 + R() * 25) : m === 'feed' ? 45 + R() * 75 : m === 'reed' ? 60 + R() * 90 : 30;
       G.wp = pickFrom(MODE[m].list, G.p);
     }
     if (wet && G.mode === 'feed') G.modeT = Math.min(G.modeT, 1);
@@ -209,15 +212,19 @@ export function createFish(world, Q, scene) {
     if (J) {
       J.t += dt;
       if (J.ph === 'run') {
-        // a quick run up to the surface
-        f.v += (1.5 - f.v) * Math.min(1, dt * 4); f.pitch += (0.5 - f.pitch) * Math.min(1, dt * 5);
-        f.p.y += Math.min(0.9, (-0.02 - f.p.y)) * Math.min(1, dt * 5);
-        f.amp = 0.12; f.ph += dt * 4.5 * 6.2832;
+        // (11.12) the approach, 1.5-2 s: up from below and fast just under the surface, a swirl on the water before it
+        const u = Math.min(1, J.t / J.Tr);
+        f.v += (lerp(0.6, 1.5, u) - f.v) * Math.min(1, dt * 3);
+        const yT = lerp(J.y0, -0.06, Math.min(1, u * 1.4));
+        f.p.y += (yT - f.p.y) * Math.min(1, dt * 4);
+        f.pitch += ((u < 0.7 ? 0.12 : 0.45) - f.pitch) * Math.min(1, dt * 4);
+        f.amp = 0.1; f.ph += dt * 4.2 * 6.2832; f.bend = 0;
         f.p.x += Math.cos(f.yaw) * f.v * dt; f.p.z -= Math.sin(f.yaw) * f.v * dt;
-        if (J.t > 0.55 && f.p.y > -0.06) {
-          J.ph = 'air'; J.t = 0; J.x0 = f.p.x; J.z0 = f.p.z; J.y0 = 0;
-          const vy = Math.sqrt(2 * G9 * J.h); J.vy = vy; J.T = 2 * vy / G9; J.vx = 1.2 + R() * 0.6;
-          if (env.fx) { env.fx.splash(f.p.x, f.p.z, 0.7, Math.cos(f.yaw) * 0.5, -Math.sin(f.yaw) * 0.5); env.fx.ring(f.p.x, f.p.z, 0.05, 0.5, 1.6, 0.45); }
+        if (u > 0.75 && !J.swirl && env.fx) { J.swirl = true; env.fx.ring(f.p.x, f.p.z, 0.04, 0.3, 2.0, 0.3); }
+        if (u >= 1 && f.p.y > -0.1) {
+          J.ph = 'air'; J.t = 0; J.x0 = f.p.x; J.z0 = f.p.z;
+          const vy = Math.sqrt(2 * G9 * J.h); J.vy = vy; J.T = 2 * vy / G9; J.vx = 1.3 + R() * 0.5;
+          if (env.fx) { env.fx.splash(f.p.x, f.p.z, 0.8, Math.cos(f.yaw) * 0.5, -Math.sin(f.yaw) * 0.5); env.fx.ring(f.p.x, f.p.z, 0.05, 0.7, 2.6, 0.45); }
           if (env.splash) env.splash(f.p, 0.35);
         }
       } else if (J.ph === 'air') {
@@ -228,17 +235,21 @@ export function createFish(world, Q, scene) {
         f.amp = 0.05; f.ph += dt * 3 * 6.2832; f.bend = 0.12 * Math.sin(tt / J.T * Math.PI * 2);
         if (J.t >= J.T) {
           J.ph = 'dive'; J.t = 0;
-          if (env.fx) { env.fx.splash(f.p.x, f.p.z, 1.0, Math.cos(f.yaw) * 0.6, -Math.sin(f.yaw) * 0.6); env.fx.ring(f.p.x, f.p.z, 0.06, 0.7, 2.0, 0.5); env.fx.ring(f.p.x, f.p.z, 0.05, 0.3, 1.2, 0.5, 1); }
+          if (env.fx) { env.fx.splash(f.p.x, f.p.z, 1.0, Math.cos(f.yaw) * 0.6, -Math.sin(f.yaw) * 0.6); env.fx.ring(f.p.x, f.p.z, 0.06, 0.95, 3.0, 0.5); env.fx.ring(f.p.x, f.p.z, 0.05, 0.45, 2.2, 0.5, 1); }
           if (env.splash) env.splash(f.p, 0.6);
         }
       } else {
-        // down again and on, slowing to the usual pace
-        f.v += (0.25 - f.v) * Math.min(1, dt * 1.2);
-        const yT = Math.max(-0.6, H(f.p.x, f.p.z) + 0.15); f.p.y += (yT - f.p.y) * Math.min(1, dt * 1.5);
-        f.pitch += (Math.max(-0.6, (yT - f.p.y)) * 0.8 - f.pitch) * Math.min(1, dt * 3);
+        // the way out, 2-3 s: on and down, slowing, fading into the water with the depth (not vanishing at once)
+        f.v += (0.3 - f.v) * Math.min(1, dt * 0.8);
+        const yT = Math.max(-1.1, H(f.p.x, f.p.z) + 0.12); f.p.y += (yT - f.p.y) * Math.min(1, dt * 0.9);
+        f.pitch += (Math.max(-0.5, Math.min(0.2, (yT - f.p.y) * 0.6)) - f.pitch) * Math.min(1, dt * 3);
+        { const la = 1.2; if (depthAt(f.p.x + Math.cos(f.yaw) * la, f.p.z - Math.sin(f.yaw) * la) < 0.5) f.yaw += (depthAt(f.p.x + Math.cos(f.yaw + 0.8) * la, f.p.z - Math.sin(f.yaw + 0.8) * la) > depthAt(f.p.x + Math.cos(f.yaw - 0.8) * la, f.p.z - Math.sin(f.yaw - 0.8) * la) ? 1 : -1) * 0.45 * dt; }   // shallows ahead: a smooth turn away
         f.p.x += Math.cos(f.yaw) * f.v * dt; f.p.z -= Math.sin(f.yaw) * f.v * dt;
         f.amp += (0.06 - f.amp) * Math.min(1, dt); f.ph += dt * (0.8 + f.v * 3) * f.fqK * 6.2832; f.bend *= 1 - Math.min(1, dt * 3);
-        if (J.t > 2.5) { f.jump = null; f.hdS = f.yaw; if (f.visitor) f.hidden = true; else f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20); }
+        // a visitor goes out of sight only where it cannot be seen any more: deep, or far off (in clear shallows it swims on)
+        const vw = env.view ? env.view.position : null, far = vw ? Math.hypot(f.p.x - vw.x, f.p.z - vw.z) > 32 : true;
+        const gone = f.visitor ? (f.p.y < -0.95 || (far && J.t > 4) || J.t > 14) : J.t > 3;
+        if (gone && J.t > 2.5) { f.jump = null; f.hdS = f.yaw; if (f.visitor) f.hidden = true; else f.wp = pickFrom(roachPts.length ? roachPts : feedPts, f.p, 20); }
       }
       return;
     }
@@ -291,7 +302,7 @@ export function createFish(world, Q, scene) {
         const view = env.view;
         if (view) {
           const vp = view.position, dir = new V(); view.getWorldDirection(dir); const vyaw = Math.atan2(dir.z, dir.x);
-          const okSpot = (x, z, yaw) => depthAt(x, z) > 0.6 && depthAt(x + Math.cos(yaw) * 2, z - Math.sin(yaw) * 2) > 0.6 && depthAt(x - Math.cos(yaw) * 1.5, z + Math.sin(yaw) * 1.5) > 0.6;
+          const okSpot = (x, z, yaw) => [-2.6, -1.3, 0, 1.2, 2.4].every((o) => depthAt(x + Math.cos(yaw) * o, z - Math.sin(yaw) * o) > (o < -1 ? 0.95 : 0.6));
           const inView = (x, z) => { const d = Math.hypot(x - vp.x, z - vp.z); return d > 8 && d < 30 && Math.abs(wrap(Math.atan2(z - vp.z, x - vp.x) - vyaw)) < 1.05; };
           let f = roach.find((r) => !r.visitor && !r.jump && inView(r.p.x, r.p.z) && okSpot(r.p.x, r.p.z, r.yaw));
           if (!f) {
@@ -300,10 +311,10 @@ export function createFish(world, Q, scene) {
               const a = vyaw + (R() - 0.5) * 2.1, d = 8 + R() * 22, x = vp.x + Math.cos(a) * d, z = vp.z + Math.sin(a) * d, yaw = R() * 6.283;
               if (!okSpot(x, z, yaw)) continue;
               // it starts unseen a little back and down, then runs up to the surface
-              vis.p.set(x - Math.cos(yaw) * 1.0, -0.65, z + Math.sin(yaw) * 1.0); vis.yaw = yaw; vis.hdS = yaw; vis.pitch = 0; vis.v = 0.3; vis.hidden = false; f = vis; break;
+              vis.p.set(x - Math.cos(yaw) * 2.4, -0.9, z + Math.sin(yaw) * 2.4); vis.yaw = yaw; vis.hdS = yaw; vis.pitch = 0; vis.v = 0.5; vis.hidden = false; f = vis; break;
             }
           }
-          if (f) f.jump = { ph: 'run', t: 0, h: 0.3 + R() * 0.3 };
+          if (f) f.jump = { ph: 'run', t: 0, h: 0.4 + R() * 0.3, Tr: 1.5 + R() * 0.5, y0: f.p.y };
         }
       }
     }
@@ -318,5 +329,5 @@ export function createFish(world, Q, scene) {
     for (const m of [carpM, roachM]) { m.geometry.dispose(); m.material.dispose(); }
     scene.remove(group);
   }
-  return { update, dispose, carp, roach, G, meshes: { carp: carpM, roach: roachM }, debug: { deepPts, feedPts, reedPts, roachPts, crest } };
+  return { update, dispose, carp, roach, G, meshes: { carp: carpM, roach: roachM }, debug: { deepPts, feedPts, reedPts, roachPts, flatPts, crest } };
 }

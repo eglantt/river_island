@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.61 alpha';
+const VERSION = '0.0.62 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
