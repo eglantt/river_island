@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.68 alpha';
+const VERSION = '0.0.69 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -66,8 +66,13 @@ const sun = new THREE.DirectionalLight(0xffffff, 2); scene.add(sun, sun.target);
 // (11.12) shadows from a moving sun: a shadow map redrawn for a slightly new sun direction every frame makes long
 // shadows crawl like water. The light direction steps instead (every 4 s), and each step cross-fades over 0.6 s
 // between two lights (the old and the new direction), so the shadows stand still and never jump.
-const sun2 = new THREE.DirectionalLight(0xffffff, 0); scene.add(sun2, sun2.target); sun2.shadow.autoUpdate = false;
-const SH = { L: [sun, sun2], a: 0, k: 1, t: 0, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false };
+const sun2 = new THREE.DirectionalLight(0xffffff, 0); scene.add(sun2, sun2.target);
+// (0.0.69) the shadows follow the sun smoothly: two shadow maps, each from a fixed direction (fixed directions: no
+// shimmering edges), always cross-fading — the old one (a) out, the new one (b) in — and when the new one is fully in,
+// the next is made where the light will be at the end of the next step. The step is as long as it takes the shadow of
+// a 12 m tree to move ~1.5 shadow-map texels (0.1–30 s: ~0.7 s at noon with a 25 min day, 30 s with a real-time
+// day): the blend of two so close shadows reads as a gliding edge, not a tick (was: a jump every 4 s).
+const SH = { L: [sun, sun2], a: 0, k: 0, T: 1, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false, sun: true };
 // (0.0.65) the simplified crowns exist only for the shadow maps: shown just while they are drawn (the scene's own
 // draw list is made before that, so the camera never sees them)
 if (renderer) { const sm = renderer.shadowMap, f0 = sm.render.bind(sm); sm.render = (...a) => { const px = world ? world.shadowProxies : []; for (const o of px) o.visible = true; f0(...a); for (const o of px) o.visible = false; }; }
@@ -98,7 +103,7 @@ function applyRenderQuality() {
       const c = l.shadow.camera; c.left = c.bottom = -32; c.right = c.top = 32; c.near = 1; c.far = 260; c.updateProjectionMatrix(); l.shadow.bias = -0.0004; l.shadow.normalBias = 0.015; // (11.12) less normal offset: at a low sun 0.04 lifted the shadow of a lying trunk ~15 cm off it
     }
   }
-  SH.L[SH.a].shadow.autoUpdate = true; SH.L[SH.a].shadow.needsUpdate = true; SH.L[1 - SH.a].shadow.needsUpdate = true;
+  for (const l of SH.L) { l.shadow.autoUpdate = true; l.shadow.needsUpdate = true; } // (0.0.69) both, every frame: the snakes and the tent move
   if (Q.bloom) {
     if (!composer) {
       composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
@@ -243,6 +248,13 @@ function dirFor(h, maxEl) {
   const phi = Math.PI * (h - 5.5) / 15, el = maxEl * Math.cos(Math.PI * (h - 13) / 15);
   return new THREE.Vector3(Math.cos(phi) * Math.cos(el), Math.sin(el), -Math.sin(phi) * Math.cos(el));
 }
+// (0.0.69) where the light that casts the shadows (the sun by day, the moon by night) is at hour h of the day
+function lightAt(h, day) {
+  const sd = dirFor(h, 0.98); if (Math.asin(sd.y) * 57.3 > -2.5) return [sd, true];
+  const phase = (((day + h / 24) / 29.5) + 0.42) % 1; return [dirFor(((h - phase * 24) % 24 + 24) % 24, 0.85), false];
+}
+// how far the shadow of a 12 m tall thing lies from its foot, along the ground (x, z), for a light direction
+const shOff = (d) => { const y = Math.max(d.y, 0.087); return [12 * d.x / y, 12 * d.z / y]; };
 let env = {};
 // frog chorus by the clock of the island: starts 19:30, full 21:00-04:00, fades out by 06:00
 const frogNight = (h) => (h >= 12 ? sm(19.5, 21, h) : 1 - sm(4, 6, h));
@@ -288,14 +300,23 @@ function updateEnv(dt) {
   else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; }
   const lOff = lI * kDiff * Math.max(0.15, lDir.y); lI *= kDir; // (0.0.68) the direct share; lOff goes to the sky light
   {
-    const A = SH.a, B = 1 - A;
-    SH.t += dtEnv;
-    const ang = Math.acos(Math.min(1, SH.dir[A].dot(lDir)));
-    if (!SH.init || ang > 0.2) { SH.init = true; SH.dir[A].copy(lDir); SH.dir[B].copy(lDir); SH.k = 1; SH.t = 0; SH.L[B].shadow.autoUpdate = false; } // first frame, sun <-> moon: no fade
-    else if (SH.k >= 1 && SH.t >= 4 && ang > 1e-4) { SH.dir[B].copy(lDir); SH.k = 0; SH.t = 0; SH.L[B].shadow.autoUpdate = true; }
-    let kk = 0;
-    if (SH.k < 1) { SH.k = Math.min(1, SH.k + dtEnv / 0.6); kk = SH.k * SH.k * (3 - 2 * SH.k); if (SH.k >= 1) { SH.a = B; SH.L[A].shadow.autoUpdate = false; kk = 0; } }
-    const a2 = SH.a, b2 = 1 - a2;
+    const isSun = el > -2.5, hr = S.paused ? 0 : 24 / (S.cycle * 60); // game hours per second
+    // the next step: as long as the 12 m shadow takes to move ~1.5 texels (0.1–30 s); the new map is made where the
+    // light will be at its end, so the shadow on screen keeps up with the sun
+    const newStep = () => {
+      const D = 1.5 * 64 / (Q.shadows || 1024), o0 = shOff(lDir), o1 = shOff(lightAt((h + hr) % 24, S.day)[0]);
+      const v = Math.hypot(o1[0] - o0[0], o1[1] - o0[1]); // metres a second
+      SH.T = hr > 0 ? clamp(D / Math.max(v, 1e-6), 0.1, 30) : 1;
+      SH.dir[1 - SH.a].copy(hr > 0 ? lightAt((h + hr * SH.T) % 24, S.day)[0] : lDir);
+    };
+    const B0 = 1 - SH.a;
+    if (!SH.init || isSun !== SH.sun || Math.acos(Math.min(1, SH.dir[B0].dot(lDir))) > 0.2) { // first frame, sun <-> moon, a jump in time: no fade
+      SH.init = true; SH.sun = isSun; SH.dir[SH.a].copy(lDir); SH.k = 0; newStep();
+    } else {
+      SH.k += dtEnv / SH.T;
+      if (SH.k >= 1) { SH.a = 1 - SH.a; SH.k = Math.min(SH.k - 1, 0.99); newStep(); }
+    }
+    const kk = SH.k, a2 = SH.a, b2 = 1 - a2;
     SH.L[a2].intensity = lI * (1 - kk); SH.L[b2].intensity = lI * kk;
     const tgt = new THREE.Vector3(P.pos.x * 0.3, 0, world.zc0 * 0.7 + P.pos.z * 0.3);
     for (let i = 0; i < 2; i++) {
@@ -480,8 +501,8 @@ $('showfps').addEventListener('change', (e) => { S.fps = e.target.checked; save(
 $('fcap').addEventListener('click', (e) => { const v = e.target.dataset && e.target.dataset.v; if (v == null) return; S.cap = +v; save(); syncUI(); });
 let camTaps = [];
 $('camhead').addEventListener('pointerdown', (e) => {
-  e.preventDefault(); const now = performance.now(); camTaps = camTaps.filter((t) => now - t < 2000); camTaps.push(now);
-  if (camTaps.length >= 10 && (S.mode === 'fly' || freeCam)) {
+  e.preventDefault(); const now = performance.now(); camTaps = camTaps.filter((t) => now - t < 3000); camTaps.push(now);
+  if (camTaps.length >= 7) { // (0.0.69) 7 taps within 3 s, from the walk or the flyover
     camTaps = []; freeCam = !freeCam;
     if (freeCam) { FC.pos.copy(camera.position); const eu = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ'); FC.yaw = eu.y; FC.pitch = eu.x; }
     document.body.classList.toggle('freecam', freeCam);
@@ -649,6 +670,6 @@ function frame(now) {
 // boot after the loading message paints
 requestAnimationFrame(() => setTimeout(() => {
   build(); syncUI(); $('loadmsg').hidden = true; $('enter').hidden = false;
-  window.__island = { get renderer() { return renderer; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, get fish() { return fish; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
+  window.__island = { get renderer() { return renderer; }, get SH() { return SH; }, get ducks() { return ducks; }, get gulls() { return gulls; }, get wfx() { return wfx; }, get snakes() { return snakes; }, get fish() { return fish; }, testThunder, testCrackle, testFrogs, testMix, strike(a, k) { W.storm = 1; nextStrike = 0; dbgA = a; dbgK = k; }, get flash() { return flash; }, get camp() { return camp; }, get fauna() { return fauna; }, set(h, w, m) { if (h != null) S.hour = h; if (w) { S.weather = w; Object.assign(W, WEATHER[w]); } if (m) S.mode = m; }, pos: P, cam: camera, get world() { return world; }, U, get fps() { return fpsS; }, get tier() { return tierKey; }, get scene() { return scene; }, S, setQuality(v) { S.quality = v; save(); autoDone = true; if (v !== tierKey) { tierKey = v; Q = tier(v); rebuildSoon(); } } };
   requestAnimationFrame(frame);
 }, 30));
