@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.69 alpha';
+const VERSION = '0.0.70 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -72,7 +72,10 @@ const sun2 = new THREE.DirectionalLight(0xffffff, 0); scene.add(sun2, sun2.targe
 // the next is made where the light will be at the end of the next step. The step is as long as it takes the shadow of
 // a 12 m tree to move ~1.5 shadow-map texels (0.1–30 s: ~0.7 s at noon with a 25 min day, 30 s with a real-time
 // day): the blend of two so close shadows reads as a gliding edge, not a tick (was: a jump every 4 s).
-const SH = { L: [sun, sun2], a: 0, k: 0, T: 1, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false, sun: true };
+// (0.0.70) one shadow pass a frame: the two maps are redrawn in turn (each 30 times a second on a 60 Hz screen; only the
+// snakes move in them), a map whose direction just changed first. A light is moved only in the frame its map is
+// redrawn, so the map always matches where its light is.
+const SH = { L: [sun, sun2], a: 0, k: 0, T: 1, dir: [new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 1, 0)], init: false, sun: true, turn: 0, fresh: [true, true], passes: 0 };
 // (0.0.65) the simplified crowns exist only for the shadow maps: shown just while they are drawn (the scene's own
 // draw list is made before that, so the camera never sees them)
 if (renderer) { const sm = renderer.shadowMap, f0 = sm.render.bind(sm); sm.render = (...a) => { const px = world ? world.shadowProxies : []; for (const o of px) o.visible = true; f0(...a); for (const o of px) o.visible = false; }; }
@@ -103,7 +106,7 @@ function applyRenderQuality() {
       const c = l.shadow.camera; c.left = c.bottom = -32; c.right = c.top = 32; c.near = 1; c.far = 260; c.updateProjectionMatrix(); l.shadow.bias = -0.0004; l.shadow.normalBias = 0.015; // (11.12) less normal offset: at a low sun 0.04 lifted the shadow of a lying trunk ~15 cm off it
     }
   }
-  for (const l of SH.L) { l.shadow.autoUpdate = true; l.shadow.needsUpdate = true; } // (0.0.69) both, every frame: the snakes and the tent move
+  for (const l of SH.L) { l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; } SH.fresh = [true, true]; // (0.0.70) redrawn in turn, one a frame (updateEnv)
   if (Q.bloom) {
     if (!composer) {
       composer = new EffectComposer(renderer); composer.addPass(new RenderPass(scene, camera));
@@ -151,7 +154,7 @@ function build() {
   const ring = [[1.9, 2.2, 0], [1.6, 1.2, 0.8], [1.15, 3.5, 1.6], [2.4, 9, 2.4], [3.2, 22, 3.2], [2.2, 5, 4.0], [1.25, 1.1, 4.8], [1.7, 1.4, 5.6]];
   ring.forEach(([r, y, a]) => pts.push(new THREE.Vector3(c.x + Math.cos(a) * world.irx * r, y, c.z + Math.sin(a) * world.irz * r * 1.4)));
   curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
-  for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; }
+  for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } SH.fresh = [true, true];
   applyRenderQuality();
 }
 
@@ -307,11 +310,11 @@ function updateEnv(dt) {
       const D = 1.5 * 64 / (Q.shadows || 1024), o0 = shOff(lDir), o1 = shOff(lightAt((h + hr) % 24, S.day)[0]);
       const v = Math.hypot(o1[0] - o0[0], o1[1] - o0[1]); // metres a second
       SH.T = hr > 0 ? clamp(D / Math.max(v, 1e-6), 0.1, 30) : 1;
-      SH.dir[1 - SH.a].copy(hr > 0 ? lightAt((h + hr * SH.T) % 24, S.day)[0] : lDir);
+      SH.dir[1 - SH.a].copy(hr > 0 ? lightAt((h + hr * SH.T) % 24, S.day)[0] : lDir); SH.fresh[1 - SH.a] = true;
     };
     const B0 = 1 - SH.a;
     if (!SH.init || isSun !== SH.sun || Math.acos(Math.min(1, SH.dir[B0].dot(lDir))) > 0.2) { // first frame, sun <-> moon, a jump in time: no fade
-      SH.init = true; SH.sun = isSun; SH.dir[SH.a].copy(lDir); SH.k = 0; newStep();
+      SH.init = true; SH.sun = isSun; SH.dir[SH.a].copy(lDir); SH.fresh[SH.a] = true; SH.k = 0; newStep();
     } else {
       SH.k += dtEnv / SH.T;
       if (SH.k >= 1) { SH.a = 1 - SH.a; SH.k = Math.min(SH.k - 1, 0.99); newStep(); }
@@ -319,8 +322,12 @@ function updateEnv(dt) {
     const kk = SH.k, a2 = SH.a, b2 = 1 - a2;
     SH.L[a2].intensity = lI * (1 - kk); SH.L[b2].intensity = lI * kk;
     const tgt = new THREE.Vector3(P.pos.x * 0.3, 0, world.zc0 * 0.7 + P.pos.z * 0.3);
+    // which map is redrawn this frame: one with a new direction first (the incoming one before the outgoing), else in turn
+    const r = SH.fresh[b2] ? b2 : SH.fresh[a2] ? a2 : (SH.turn = 1 - SH.turn);
+    SH.fresh[r] = false; SH.L[r].shadow.needsUpdate = true; SH.passes++;
     for (let i = 0; i < 2; i++) {
       const l = SH.L[i], d = SH.dir[i]; l.color.copy(lCol);
+      if (i !== r) continue; // the other light stays where its map was drawn
       // the shadow box moves only by whole shadow-map texels (in the light's own frame): no crawling edges
       const ts = 64 / (Q.shadows || 1024), rx = tc3.set(0, 1, 0).cross(d); if (rx.lengthSq() < 1e-6) rx.set(1, 0, 0); rx.normalize(); const ux = tc4.copy(d).cross(rx).normalize();
       const pr0 = tgt.dot(rx), pu0 = tgt.dot(ux), snapT = tc5.copy(tgt).addScaledVector(rx, Math.round(pr0 / ts) * ts - pr0).addScaledVector(ux, Math.round(pu0 / ts) * ts - pu0);
@@ -516,7 +523,7 @@ $('qual').addEventListener('click', (e) => {
   if (nk !== tierKey) { tierKey = nk; Q = tier(nk); rebuildSoon(); }
   syncUI();
 });
-$('camp').addEventListener('change', (e) => { S.camp = e.target.checked; save(); camp.setVisible(S.camp); for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } applyRenderQuality(); });
+$('camp').addEventListener('change', (e) => { S.camp = e.target.checked; save(); camp.setVisible(S.camp); for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } SH.fresh = [true, true]; applyRenderQuality(); });
 let photo = false;
 function setPhoto(v) { photo = v; document.body.classList.toggle('photo', v); closePanel(); }
 $('photo').addEventListener('click', (e) => { e.stopPropagation(); setPhoto(true); });
