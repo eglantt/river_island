@@ -35,7 +35,7 @@ export function firePitGeometry(o = {}) {
     for (let i = 0; i < pa.count; i++) {
       const x = pa.getX(i), z = pa.getZ(i), a = Math.atan2(z, x), r = Math.hypot(x, z);
       const edge = 0.74 + 0.07 * N.n2(Math.cos(a) * 1.3 + 3, Math.sin(a) * 1.3) + 0.025 * N.n2(Math.cos(a) * 3.5, Math.sin(a) * 3.5 + 9);
-      const X = Math.cos(a) * r * edge, Z = Math.sin(a) * r * edge; pa.setXYZ(i, X, gy(X, Z) + 0.006 + 0.012 * (1 - r) * (1 - r), Z);
+      const X = Math.cos(a) * r * edge, Z = Math.sin(a) * r * edge; pa.setXYZ(i, X, gy(X, Z) + 0.02 + 0.012 * (1 - r) * (1 - r), Z); // (0.0.74) 2-3 cm up, else it vanished from afar
     }
     const cEarth = C('#4a4038'), cEarth2 = C('#352d26'), cAsh = C('#55524d'), cAsh2 = C('#2a2827'), cSoot = C('#151312');
     add(rg, (v, n, c) => {
@@ -90,7 +90,7 @@ export function firePitGeometry(o = {}) {
         c.lerp(C('#a09a8f'), 0.18 * sm(0.3, 0.8, N.n2(v.x * 40 + seed, v.z * 40 + v.y * 30))); // lichen-pale specks
         c.multiplyScalar(1 - 0.55 * sm(0.0, 0.7, toC) * sm(0.62, 0.45, Math.hypot(v.x, v.z))); // soot on the inner side
         c.multiplyScalar(1 - 0.25 * sm(0.03, -0.01, v.y - gy(v.x, v.z))); // earthy foot
-        return 0;
+        return 0.22 * sm(0.0, 0.7, toC) * sm(0.66, 0.42, Math.hypot(v.x, v.z)); // (0.0.74) the inner sides catch the fire's glow
       });
     }
   }
@@ -102,14 +102,14 @@ export function firePitGeometry(o = {}) {
     for (let k = 0; k < 46; k++) {
       const r = Math.sqrt(R()) * 0.36, a = R() * 6.28, x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.012 + R() * 0.022;
       const g = new THREE.IcosahedronGeometry(1, 0); g.scale(s * (1 + R()), s * (0.5 + R() * 0.5), s * (0.8 + R() * 0.6)); g.rotateY(R() * 6); g.rotateX(R() - 0.5);
-      g.translate(x, gy(x, z) + s * 0.4, z);
+      g.translate(x, gy(x, z) + 0.025 + s * 0.4, z);
       const hot = r < 0.17 && R() < 0.65;
-      if (hot) coals.push([x, gy(x, z) + s * 0.4, z, s]);
+      if (hot) coals.push([x, gy(x, z) + 0.025 + s * 0.4, z, s]);
       add(g, (v, n, c) => { if (hot) { c.copy(cHot).lerp(cHot2, 0.5 + 0.5 * N.n2(v.x * 90, v.z * 90)); c.lerp(cChar, 0.35 * Math.max(0, n.y)); return 1; } c.copy(cChar).lerp(cChar2, 0.5 + 0.5 * n.y); return 0; });
     }
     for (let k = 0; k < 18; k++) {
       const r = 0.1 + R() * 0.28, a = R() * 6.28, x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.008 + R() * 0.01;
-      const g = new THREE.CircleGeometry(s, 5); g.rotateX(-Math.PI / 2 + (R() - 0.5) * 0.5); g.rotateY(R() * 6); g.translate(x, gy(x, z) + 0.022, z);
+      const g = new THREE.CircleGeometry(s, 5); g.rotateX(-Math.PI / 2 + (R() - 0.5) * 0.5); g.rotateY(R() * 6); g.translate(x, gy(x, z) + 0.036, z);
       add(g, (v, n, c) => { c.copy(cFlake).multiplyScalar(0.85 + 0.2 * R()); return 0; });
     }
   }

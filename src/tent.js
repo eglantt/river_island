@@ -100,11 +100,19 @@ export function tentParts(o = {}) {
   parts.push([...shell(0, false, (v) => (v.y < SKIRT ? tmp.copy(cBlack).lerp(cBlack2, 0.5 + 0.5 * n2(v.x * 3, v.z * 3)) : tmp.copy(cBlue).lerp(cBlue2, 0.5 + 0.5 * n2(v.x * 2 + v.z, v.y * 2)))), 'canvas']);
   // inner side (seen through the door): dark blue, black bathtub
   parts.push([...shell(-0.008, true, (v) => (v.y < SKIRT ? cBlack : tmp.copy(cIn).multiplyScalar(0.9 + 0.15 * n2(v.x * 2, v.y * 2)))), 'inner']);
-  // floor
+  // floor (0.0.74): sewn to the walls — its rim is the very bottom edge of the inner side of the walls, point for point,
+  // then rings shrinking to the centre; no gap anywhere along the walls (a flat sheet 2 % smaller left a strip of ground)
   {
-    const fl = new THREE.PlaneGeometry(HX * 1.96, HZ * 1.96, 24, 18); fl.rotateX(-Math.PI / 2); fl.translate(0, 0.012, 0);
-    // its corners pulled out with the walls
-    { const pa = fl.attributes.position, t0 = tOfY(0.012); for (let i = 0; i < pa.count; i++) { let x = pa.getX(i), z = pa.getZ(i); for (let k = 0; k < 4; k++) { const w = 1 - smo(0, 0.25, Math.hypot(x - CO[k][0] * 0.98, z - CO[k][1] * 0.98)); if (w > 0) { const d = pullAt(k, t0); x += d[0] * w; z += d[1] * w; } } pa.setX(i, x); pa.setZ(i, z); } }
+    const rim = [], p = new V3();
+    for (let k = 0; k < 4; k++) for (let i = 0; i < NS[k]; i++) { const f = i / NS[k]; surf(k, f, 0, p); const n = f < 1e-6 ? cornerN(k, 0) : normal(k, f, 0); p.addScaledVector(n, -0.008); rim.push([p.x, p.z]); }
+    const RS = [1, 0.93, 0.8, 0.6, 0.38, 0.16], M = rim.length, pos = [], idx = [];
+    for (const sc of RS) for (const [x, z] of rim) pos.push(x * sc, 0.016 + 0.008 * (1 - sc), z * sc); // 1.6-2.4 cm up: clear of the ground under it
+    const c = pos.length / 3; pos.push(0, 0.024, 0);
+    for (let r = 0; r < RS.length - 1; r++) for (let i = 0; i < M; i++) { const a = r * M + i, b = r * M + (i + 1) % M; idx.push(a, a + M, b, b, a + M, b + M); }
+    const last = (RS.length - 1) * M; for (let i = 0; i < M; i++) idx.push(last + i, c, last + (i + 1) % M);
+    const fl = new THREE.BufferGeometry(); fl.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); fl.setIndex(idx); fl.computeVertexNormals();
+    // face up
+    if (fl.attributes.normal.getY(c) < 0) { const ix = fl.index.array; for (let i = 0; i < ix.length; i += 3) { const q = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = q; } fl.computeVertexNormals(); }
     parts.push([fl, () => cFloor, 'inner']);
   }
   // ---- raised bands on the surface: a strip along a curve of (k, f, t) samples, rounded in section ----
