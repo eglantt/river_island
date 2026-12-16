@@ -345,6 +345,32 @@ export function buildWorld(seed, Q) {
   const r0 = 1180, r1 = 5600, GA = 512, GR = 56, LR = Math.log(r1 / r0);
   const FOLD = { off: 12, bend: 25, depth: 0.7, b0: 2600, b1: 4000, end: 4600, w0: 220, w1: 0.09 }; // variant B, chosen 17.12
   const thE = Math.atan2(mz(1250), 1250), thW = Math.atan2(mz(-1250), -1250);
+  // (0.0.72) a near ridge across the far end of the river at each end, after the user's sketch (17.12): seen from the
+  // island looking along the river, it starts high on the left close by, runs down to the right and further away and
+  // ends low behind the right bank, with a short spur running down to the water from its left part; the old foothills in
+  // that sector are lowered so it stands on its own in front of the far range (and the fold), which stays visible above it.
+  // Crest: from A (D * a0 + left * l0, height h0) to B (D * a1 - left * l1, height h1); spur from t = sT on the crest
+  // towards the river at distance sR, width w (m)
+  const XR = { a0: 1380, l0: 520, a1: 2350, l1: 560, h0: 145, h1: 40, w: 230, sT: 0.3, sR: 1320, sw: 150, low: 0.9, sec: 18 };
+  const xRidges = [[-1, thW], [1, thE]].map(([sg]) => {
+    const ox = sg > 0 ? 42 : -24, oz = mz(ox), tx = sg * 1250, D = new THREE.Vector2(tx - ox, mz(tx) - oz).normalize(), Lf = new THREE.Vector2(D.y, -D.x);
+    const A = new THREE.Vector2(ox, oz).addScaledVector(D, XR.a0).addScaledVector(Lf, XR.l0), B = new THREE.Vector2(ox, oz).addScaledVector(D, XR.a1).addScaledVector(Lf, -XR.l1);
+    const S0 = A.clone().lerp(B, XR.sT), S1 = new THREE.Vector2(ox, oz).addScaledVector(D, XR.sR);
+    return { A, B, S0, S1 };
+  });
+  const segD = (px, pz, P, Q) => { const vx = Q.x - P.x, vz = Q.y - P.y, t = Math.min(1, Math.max(0, ((px - P.x) * vx + (pz - P.y) * vz) / (vx * vx + vz * vz))); return [Math.hypot(px - P.x - vx * t, pz - P.y - vz * t), t]; };
+  const xRidge = (px, pz, wx, wz) => {
+    let h = 0;
+    for (const X of xRidges) {
+      const [d, t] = segD(px, pz, X.A, X.B), hc = (XR.h0 + (XR.h1 - XR.h0) * t) * (0.85 + 0.3 * (N.fbm(wx * 0.0015 + 7, wz * 0.0015, 3) * 0.5 + 0.5));
+      const q = d / (XR.w * (0.8 + 0.4 * (N.n2(wx * 0.002, wz * 0.002 + 3) * 0.5 + 0.5)));
+      h = Math.max(h, hc * Math.exp(-q * q) * (0.75 + 0.25 * N.ridged(wx * 0.002 + 1, wz * 0.002, 3)));
+      // the spur: from the crest down to the water
+      const [ds, ts] = segD(px, pz, X.S0, X.S1), hs = (XR.h0 + (XR.h1 - XR.h0) * XR.sT) * 0.95 * Math.pow(1 - ts, 1.3), qs = ds / XR.sw;
+      h = Math.max(h, hs * Math.exp(-qs * qs));
+    }
+    return h;
+  };
   const grid = new Float32Array((GA + 1) * (GR + 1));
   {
     const raw = (r, th) => {
@@ -359,6 +385,8 @@ export function buildWorld(seed, Q) {
         const q = da(th, tc) * r / w; return Math.exp(-q * q) * sm(r0 - 50, r0 + 500, r) * (1 - sm(FOLD.end - 500, FOLD.end + 300, r));
       };
       const valley = Math.max(fold(thE, 1), fold(thW, 1));
+      // the old foothills are lowered in the sector of each end so the new near ridge reads on its own
+      const sect = Math.max(Math.exp(-((da(th, thE) * 57.3 / XR.sec) ** 2)), Math.exp(-((da(th, thW) * 57.3 / XR.sec) ** 2))) * sm(r0, r0 + 300, r);
       // forested foothills
       const foot = sm(r0 + 80, 1800, r) * (1 - sm(2400, 3600, r) * 0.6) * (110 + 190 * (N.fbm(wx * 0.0011, wz * 0.0011, 3) * 0.5 + 0.5));
       // main range: broad massifs carved by ridges
@@ -367,7 +395,8 @@ export function buildWorld(seed, Q) {
       const ridge = N.ridged(wx * 0.00048 + 3, wz * 0.00048, 4);
       const main = mass * (260 + 980 * broad * broad) * (0.5 + 0.5 * ridge);
       const base = -25 + 55 * sm(r0, r0 + 350, r);
-      return base + (foot + main) * (1 - FOLD.depth * valley);
+      const old = (foot * (1 - XR.low * sect) + main) * (1 - FOLD.depth * valley);
+      return base + Math.max(old, xRidge(px, pz, wx, wz) * sm(r0 - 20, r0 + 120, r));
     };
     for (let j = 0; j <= GR; j++) { const r = r0 * Math.exp(LR * j / GR); for (let i = 0; i <= GA; i++) grid[j * (GA + 1) + i] = raw(r, i / GA * Math.PI * 2); }
     const at = (i, j) => j * (GA + 1) + ((i % GA) + GA) % GA;
@@ -471,7 +500,7 @@ export function buildWorld(seed, Q) {
   const trunks = [], rockList = []; // collision circles; rocks (grass-free zones)
   let islandTrees = null, campSpot = null;
   // nothing grows or lies on the camp: the tent with its guy lines and pegs, and the fire, plus a margin
-  const inCamp = (x, z, pad = 0) => !!campSpot && (Math.hypot(x - campSpot.x, z - campSpot.z) < 2.6 + pad || Math.hypot(x - campSpot.fx, z - campSpot.fz) < 1.6 + pad);
+  const inCamp = (x, z, pad = 0) => !!campSpot && (Math.hypot(x - campSpot.x, z - campSpot.z) < 2.6 + pad || Math.hypot(x - campSpot.fx, z - campSpot.fz) < 1.8 + pad);
   const trunkAcc = new Acc(), leafAcc = new Acc(), rockAcc = new Acc(), bushAcc = new Acc();
   const onIsland = (x, z) => islandE(x, z) < 0.95 && H(x, z) > 0.2;
   const randIsland = (emax, tries = 200) => {
@@ -558,6 +587,27 @@ export function buildWorld(seed, Q) {
     const p0 = cv.getPointAt(0), p1 = cv.getPointAt(1), t0 = cv.getTangentAt(0).negate(), t1 = cv.getTangentAt(1), r0 = rads[0], r1 = rads[rads.length - 1];
     trunkAcc.add(capDisc(p1, t1, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, t1, r1, weather), () => 0);
     trunkAcc.add(capDisc(p0, t0, r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, t0, r0, weather), () => 0);
+  }
+  // (0.0.72) a broken branch stub: starts inside the trunk, a swollen collar where it leaves it, bends a little (most
+  // often up), ends in a broken end: a pale, splintered cut and two or three thin shards sticking out of it. gMin:
+  // the ground it must not go under (-9: none)
+  function brokenStub(base, dir, r0, len, colorFn, Rn, gMin) {
+    const d = dir.clone().normalize(), bend = new THREE.Vector3((Rn() - 0.5) * 0.3, 0.15 + Rn() * 0.2, (Rn() - 0.5) * 0.3);
+    const p0 = base.clone().addScaledVector(d, -r0 * 1.6), p1 = base.clone().addScaledVector(d, r0 * 0.6);
+    const p2 = base.clone().addScaledVector(d, len * 0.55).addScaledVector(bend, len * 0.12), p3 = base.clone().addScaledVector(d, len).addScaledVector(bend, len * 0.3);
+    if (gMin > -9) for (const q of [p2, p3]) q.y = Math.max(q.y, Math.max(H(q.x, q.z), gMin) + r0 * 0.5);
+    const g = curveLimbGeo([p0, p1, p2, p3], [r0 * 1.9, r0 * 1.35, r0 * 0.9, r0 * 0.72], 7), cv = g.userData.curve;
+    trunkAcc.add(g, colorFn, () => 0);
+    const pe = cv.getPointAt(1), te = cv.getTangentAt(1), re = r0 * 0.72;
+    trunkAcc.add(capDisc(pe, te, re, 7, 2, 0.25), woodEnd(pe, te, re, 0.35, true), () => 0);
+    // shards of the break
+    const u = new THREE.Vector3().crossVectors(te, Math.abs(te.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize(), w = new THREE.Vector3().crossVectors(te, u);
+    const ns = 2 + Math.floor(Rn() * 2);
+    for (let k = 0; k < ns; k++) {
+      const a = Rn() * 6.28, s0 = pe.clone().addScaledVector(u, Math.cos(a) * re * 0.55).addScaledVector(w, Math.sin(a) * re * 0.55).addScaledVector(te, -re * 0.2);
+      const s1 = s0.clone().addScaledVector(te, re * (0.8 + Rn() * 1.4)).addScaledVector(u, Math.cos(a) * re * 0.15);
+      trunkAcc.add(limbGeo(s0, s1, re * (0.22 + Rn() * 0.12), re * 0.03, 4, 1), woodEnd(pe, te, re, 0.35, true), () => 0);
+    }
   }
   function emitBark(nodes, S, bt, colorFn, swayT, seed, wcFn) {
     const emit = (g, nd) => { if (wcFn && WCTX.on) WCTX.cur = wcFn(nd); (SINK ? SINK.bark : barkAcc)[bt].add(g, colorFn(nd), swayT, 1, 1); }; emit.count = 0;
@@ -995,7 +1045,9 @@ export function buildWorld(seed, Q) {
     // the camp's clearing, chosen right after the trees (before bushes and stones, which keep out of it): flat open
     // ground, the tent 2.8 m clear of trunks, the fire ~4 m in front of the door and well out from under every crown
     {
-      const Rc = stream(4242), FD = 4.0, FO = 1.2 * (Rc() < 0.5 ? -1 : 1);
+      // (0.0.72) the polyester tent burns through from a spark: from the tent (its pole ends included) to the stone ring
+      // ~3 m, the fire's centre 4.6 m in front of the tent's centre; 3.6 m (2 m to the stones) only as the last resort
+      const Rc = stream(4242), FO = 1.2 * (Rc() < 0.5 ? -1 : 1); let FD = 4.6;
       const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
       const trs = trunks.filter((q) => q[4]), sp0 = [irx * 0.8 * ca, zc0 + irx * 0.8 * sa];
       // grass all around a point r out (not the sand, not the water's edge)
@@ -1003,8 +1055,8 @@ export function buildWorld(seed, Q) {
       const fireRoom = (fx, fz, bx, bz) => (islandE(fx, fz) > 0.6 || H(fx, fz) < 0.5 || !grassRing(fx, fz, 2.5, 0.42) ? -1e9 : Math.min(1e9, ...trs.map((q) => Math.hypot((q[6] ?? q[0]) - fx, (q[7] ?? q[1]) - fz) - ((q[5] || q[4] * 0.45) + 3))) - Math.abs(H(fx, fz) - H(bx, bz)) * 3);
       const bestFire = (bx, bz) => { let fa = 0, fs = -1e9; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2, [fx, fz] = fireAt(bx, bz, a), sc = fireRoom(fx, fz, bx, bz); if (sc > fs) { fs = sc; fa = a; } } return [fa, fs]; };
       let best = null;
-      for (let pass = 0; pass < 3 && !best; pass++) {
-        const tMar = [3.4, 2.8, 2.2][pass], fMin = [0.5, 0, -0.8][pass];
+      for (let pass = 0; pass < 4 && !best; pass++) {
+        const tMar = [3.4, 2.8, 2.2, 2.2][pass], fMin = [0.5, 0, -0.8, -0.8][pass]; FD = pass < 3 ? 4.6 : 3.6;
         for (let t = 0; t < 900; t++) {
           const x = (Rc() * 2 - 1) * irx * 0.9, z = zc0 + (Rc() * 2 - 1) * irz * 0.9;
           if (islandE(x, z) > 0.5) continue;
@@ -1022,7 +1074,7 @@ export function buildWorld(seed, Q) {
           if (!best || score > best.s) best = { x, z, s: score, fa };
         }
       }
-      if (best) { const [fx, fz] = fireAt(best.x, best.z, best.fa); campSpot = { x: best.x, z: best.z, fa: best.fa, fo: FO, fx, fz }; }
+      if (best) { const [fx, fz] = fireAt(best.x, best.z, best.fa); campSpot = { x: best.x, z: best.z, fa: best.fa, fo: FO, fd: FD, fx, fz }; }
     }
     // bushes (their places from their own stream, the cards of each bush from the bush's own stream)
     sec(3);
@@ -1152,15 +1204,36 @@ export function buildWorld(seed, Q) {
         p0.copy(cp[0]); pm.copy(cp[2]); p1.copy(cp[4]);
         // one continuous bent trunk: no seam at the bend
         bentWood(cp, cr, 10, wood);
-        // what is left of the roots at the thick end: a swollen root collar and a few short, broken, uneven stubs,
-        // most of them bent back and down into the sand
-        trunkAcc.add(blobGeo(N, p0.clone().addScaledVector(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), 0.06), r * 1.35, 0.85, 1, 0.35), wood, () => 0);
-        for (let k = 0; k < 5; k++) { const b = a + Math.PI + (k - 2) * 0.75 + (RB() - 0.5) * 0.4, down = k % 2 ? -0.25 - RB() * 0.2 : (RB() - 0.4) * 0.35, ln = 0.18 + RB() * 0.3;
-          const s0 = p0.clone().add(new THREE.Vector3(Math.cos(b) * r * 0.6, 0, Math.sin(b) * r * 0.6));
-          const e = new THREE.Vector3(s0.x + Math.cos(b) * ln, Math.max(s0.y + down * ln * 1.6, hA - 0.05), s0.z + Math.sin(b) * ln);
-          woodLimb(s0, e, r * (0.32 + RB() * 0.2), r * (0.1 + RB() * 0.1), 5, 1, wood); }
-        for (let k = 0; k < 2; k++) { const m = p0.clone().lerp(p1, 0.4 + k * 0.25), b = a + (k ? 1 : -1) * (0.6 + RB() * 0.5);
-          woodLimb(m, m.clone().add(new THREE.Vector3(Math.cos(b) * (0.3 + RB() * 0.4), 0.1 + RB() * 0.2, Math.sin(b) * (0.3 + RB() * 0.4))), r * 0.38, r * 0.14, 5, 1, wood); }
+        // (0.0.72) the old straight cones replaced by broken branch stubs (brokenStub, below): each grows out of the
+        // trunk with a swollen collar, bends a little, and ends in a broken, splintered, paler end; the side ones lean
+        // towards the thin end as branches grow; one longer forked branch lies with its end on the sand. Their own
+        // random stream; the bar's stream is drawn as before so nothing else on the bar moves
+        for (let i = 0; i < 33; i++) RB();
+        const RS = stream(5151), ax = p1.clone().sub(p0).normalize(), up = new THREE.Vector3(0, 1, 0), sideV = new THREE.Vector3().crossVectors(ax, up).normalize();
+        const onTrunk = (t) => { const u = t * 4, i = Math.min(3, Math.floor(u)), f = u - i; return [cp[i].clone().lerp(cp[i + 1], f), cr[i] + (cr[i + 1] - cr[i]) * f]; };
+        // the root collar and root stubs at the thick end, most of them bent back and down into the sand
+        trunkAcc.add(blobGeo(N, p0.clone().addScaledVector(ax, 0.06), r * 1.3, 0.85, 1, 0.3), wood, () => 0);
+        for (let k = 0; k < 5; k++) {
+          const b = (k - 2) * 0.8 + (RS() - 0.5) * 0.4, dirO = sideV.clone().multiplyScalar(Math.sin(b)).addScaledVector(up, Math.cos(b) * (k % 2 ? 0.3 : 0.8)).normalize();
+          const d = ax.clone().multiplyScalar(-0.55).addScaledVector(dirO, 0.85).normalize(); d.y -= k % 2 ? 0.45 : 0.1; d.normalize();
+          brokenStub(p0.clone().addScaledVector(dirO, r * 0.5), d, r * (0.3 + RS() * 0.15), 0.16 + RS() * 0.22, wood, RS, hA);
+        }
+        // side branches broken off along the trunk, leaning 40-60 deg towards the thin end, out to the side and up
+        for (let k = 0; k < 4; k++) {
+          const [m, rt] = onTrunk(0.22 + k * 0.17 + RS() * 0.08), sd = k % 2 ? 1 : -1, ph = (0.25 + RS() * 0.6) * Math.PI / 2, th = (40 + RS() * 20) / 57.3;
+          const out = sideV.clone().multiplyScalar(sd * Math.cos(ph)).addScaledVector(up, Math.sin(ph)).normalize();
+          const d = ax.clone().multiplyScalar(Math.cos(th)).addScaledVector(out, Math.sin(th)).normalize();
+          brokenStub(m.clone().addScaledVector(out, rt * 0.55), d, rt * (0.28 + RS() * 0.14), 0.1 + RS() * 0.25, wood, RS, -9);
+        }
+        { // one longer branch, forked, its end down on the sand
+          const [m, rt] = onTrunk(0.55), sd = RS() < 0.5 ? -1 : 1, out = sideV.clone().multiplyScalar(sd).addScaledVector(up, 0.25).normalize();
+          const d = ax.clone().multiplyScalar(0.6).addScaledVector(out, 0.8).normalize(), L1 = 0.9 + RS() * 0.35, rb = rt * 0.36;
+          const q0 = m.clone().addScaledVector(out, rt * 0.5), q1 = q0.clone().addScaledVector(d, L1 * 0.5), q2 = q0.clone().addScaledVector(d, L1);
+          q1.y += 0.04; q2.y = Math.max(H(q2.x, q2.z), -0.2) + rb * 0.45; q1.y = Math.max(q1.y, Math.max(H(q1.x, q1.z), -0.2) + rb * 0.6);
+          bentWood([q0.clone().addScaledVector(out, -rt * 0.4), q0, q1, q2], [rb * 1.7, rb * 1.25, rb * 0.85, rb * 0.55], 7, wood, 0.25);
+          const fd = d.clone().applyAxisAngle(up, -sd * 0.7); fd.y += 0.15; fd.normalize();
+          brokenStub(q1, fd, rb * 0.6, 0.22 + RS() * 0.15, wood, RS, -9);
+        }
         trunks.push([x, z, 0.35]); rockList.push([x, z, L / 2]);
       }
       for (let k = 0; k < 3; k++) { // branches, one of them half in the water at the edge

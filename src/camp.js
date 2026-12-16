@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { backpackParts } from './backpack.js';
+import { TENT, tentGeometries } from './tent.js';
+import { firePitGeometry } from './firepit.js';
 import { Acc, limbGeo, curveLimbGeo, blobGeo, sm } from './world.js';
 import { U, patch } from './shaders.js';
 import { rng } from './noise.js';
@@ -15,8 +16,8 @@ export function createCamp(world, Q, scene, coarse) {
   // tent door faces direction fa; the fire is ~4 m in front of it and ~1.2 m off the tent axis
   // the clearing is chosen by the world right after the trees (bushes and stones keep out of it)
   const WS = world.campSpot;
-  const FD = 4.0, FO = WS ? WS.fo : 1.2 * (R() < 0.5 ? -1 : 1);
-  const fireAt = (bx, bz, a) => [bx + Math.cos(a) * FD - Math.sin(a) * FO, bz + Math.sin(a) * FD + Math.cos(a) * FO];
+  const FD = 4.6, FO = WS ? WS.fo : 1.2 * (R() < 0.5 ? -1 : 1);
+  const fireAt = (bx, bz, a) => [bx + Math.cos(a) * (WS && WS.fd || FD) - Math.sin(a) * FO, bz + Math.sin(a) * (WS && WS.fd || FD) + Math.cos(a) * FO];
   // the fire keeps away from the trees: out from under the crown (~0.45 of the height) by 1.5 m more,
   // 2 m from bushes, 1 m from logs, stumps and stones; >= 0 when every margin is met
   const trees = trunks.filter((q) => q[4]);
@@ -54,154 +55,63 @@ export function createCamp(world, Q, scene, coarse) {
   const yaw = Math.atan2(Math.cos(fa), Math.sin(fa)); // tent local +z (door) -> direction fa
   const group = new THREE.Group(); group.visible = false; scene.add(group);
 
-  // ---- tent: one canvas without open seams (roof and side walls extruded from one profile, end walls lofted onto
-  // the very same edge points), pinned along the seams so the wind can only billow the panels; its foot follows the ground ----
+  // ---- tent (0.0.72): the dome tent of tent.js (after the photo and drawing, 17.12) with the rucksack and the rolled
+  // sleeping bag inside; the door on the wide side faces the fire. Built on a flat floor, then every point is lifted to
+  // the ground under it (the poles' ends go into the earth). The canvas (outer and inner side together, so they never
+  // poke through each other) billows in the middle of the panels only: the corner seams with the sleeves, the door's
+  // binding, the bathtub and the top are pinned; poles, sleeves, tapes, the umbrella and the gear do not move ----
   {
-    const acc = new Acc(), L = 2.3, W = 1.05, RH = 1.3, HWL = 0.3, V3 = THREE.Vector3;
-    const cA = C('#56603f'), cB = C('#66704c'), cTop = C('#7c805c'), cDirt = C('#4b4232'), cSeam = C('#3e4630');
-    const cy = Math.cos(yaw), sy = Math.sin(yaw);
-    const gl = (x, z) => H(tentP.x + x * cy + z * sy, tentP.z - x * sy + z * cy) - tentP.y + 0.02; // local ground height
-    const toGround = (v) => { if (v.y < HWL) v.y += gl(v.x, v.z) * (1 - v.y / HWL); return v; };
-    const colFn = (v) => {
-      tmp.copy(N.n2(v.x * 3, v.z * 3) > 0 ? cA : cB).lerp(cTop, sm(0.7, 1.3, v.y) * 0.6);
-      const gy = v.y - gl(v.x, v.z); tmp.lerp(cDirt, sm(0.22, 0.02, gy) * 0.7);
-      // creases toward the peg points along the eaves and down from the ridge, darker seams
-      const pz = Math.min(Math.abs(v.z + L / 2 - 0.05), Math.abs(v.z), Math.abs(v.z - L / 2 + 0.05));
-      tmp.lerp(cSeam, (sm(0.12, 0.0, pz) * sm(0.6, 0.3, v.y) + sm(0.05, 0.0, Math.abs(v.x)) * sm(1.1, 1.3, v.y)) * 0.45);
-      return tmp.multiplyScalar(0.9 + 0.15 * N.n2(v.x * 9, v.y * 9 + v.z * 7));
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), { HX, HZ, H: TH, SKIRT, door: D } = TENT;
+    const gl = (x, z) => H(tentP.x + x * cy + z * sy, tentP.z - x * sy + z * cy) - tentP.y; // local ground height
+    const sway = (v, kind) => {
+      if (kind !== 'canvas' && kind !== 'inner') return 0;
+      const y = v.y, ax = Math.abs(v.x), az = Math.abs(v.z);
+      let s = sm(SKIRT + 0.02, SKIRT + 0.3, y) * (1 - sm(TH * 0.78, TH * 0.95, y));
+      // away from the corner seams (the diagonals in plan), scaled by the section's size at this height
+      const c = Math.max(0.15, Math.hypot(ax / HX, az / HZ) / Math.SQRT2);
+      s *= sm(0.0, 0.22, Math.abs(ax * HZ - az * HX) / Math.hypot(HX, HZ) / c);
+      // away from the door's binding
+      if (v.z > 0) { const e = Math.sqrt((v.x / D.a) ** 2 + ((y - D.y0) / (D.yT - D.y0)) ** 2); s *= sm(0.0, 0.25, Math.abs(e - 1)); }
+      return s;
     };
-    // sway: 0 on every seam (ground, eaves, ridge, end edges), most in the middle of each panel
-    const swayF = (v) => {
-      const u = Math.max(0, Math.min(1, v.z / L + 0.5)), ez = Math.sin(Math.PI * u);
-      if (Math.abs(Math.abs(v.z) - L / 2) < 0.02) { // end walls
-        const wy = v.y >= HWL ? W * (RH - v.y) / (RH - HWL) : W;
-        return 0.6 * Math.max(0, 1 - Math.abs(v.x) / Math.max(0.05, wy)) * Math.sin(Math.PI * Math.min(1, Math.max(0, v.y) / RH));
-      }
-      const vv = v.y >= HWL - 0.005 ? (v.y - HWL) / (RH - HWL) : Math.max(0, v.y) / HWL;
-      return ez * Math.sin(Math.PI * Math.min(1, Math.max(0, vv))) * (v.y >= HWL ? 1 : 0.35);
-    };
-    // the cross-section: ground - wall - eave - roof - ridge - roof - eave - wall - ground
-    const prof = [[-W, 0], [-W, HWL * 0.5], [-W, HWL]];
-    for (let k = 1; k <= 5; k++) prof.push([-W + W * k / 5, HWL + (RH - HWL) * k / 5]); // ... up to the ridge [0, RH]
-    for (let k = 1; k <= 5; k++) prof.push([W * k / 5, RH - (RH - HWL) * k / 5]);       // ... down to the right eave
-    prof.push([W, HWL * 0.5], [W, 0]);
-    const nz = 10, sag = (u, x, y) => (y > HWL && y < RH ? 0.035 : y < HWL && y > 0 ? 0.02 : 0) * Math.sin(Math.PI * u); // slack canvas
-    const shell = (pts, idx) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); g.setIndex(idx); g.computeVertexNormals(); acc.add(g, colFn, swayF); };
-    { const pts = [], idx = [], np = prof.length;
-      for (let i = 0; i <= nz; i++) for (const [x, y] of prof) {
-        const u = i / nz, z = (u - 0.5) * L, sg = sag(u, x, y), v = toGround(new V3(x - Math.sign(x) * sg * 0.4, y - sg, z)); pts.push(v.x, v.y, v.z);
-      }
-      for (let i = 0; i < nz; i++) for (let j = 0; j < np - 1; j++) { const a = i * np + j; idx.push(a, a + np, a + 1, a + 1, a + np, a + np + 1); }
-      shell(pts, idx);
-    }
-    // eave lips: the roof overhangs the walls by ~6 cm
-    for (const sd of [-1, 1]) { const pts = [], idx = [];
-      for (let i = 0; i <= nz; i++) { const z = (i / nz - 0.5) * (L + 0.06); pts.push(sd * W, HWL + 0.004, z, sd * (W + 0.065), HWL - 0.035, z); }
-      for (let i = 0; i < nz; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-      shell(pts, idx);
-    }
-    // end walls lofted between the left and the right edge of the profile (back) / the outer edge and the door edge (front)
-    const half = prof.slice(0, 8); // ground -> eave -> ridge (left half, 8 points)
-    const loft = (A, B, z, n = 6) => { const pts = [], idx = [];
-      for (let j = 0; j < A.length; j++) for (let k = 0; k <= n; k++) { const t = k / n, x = A[j][0] + (B[j][0] - A[j][0]) * t, y = A[j][1] + (B[j][1] - A[j][1]) * t; const v = toGround(new V3(x, y, z)); pts.push(v.x, v.y, v.z); }
-      for (let j = 0; j < A.length - 1; j++) for (let k = 0; k < n; k++) { const a = j * (n + 1) + k; idx.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2); }
-      shell(pts, idx);
-    };
-    loft(half, half.map(([x, y]) => [-x, y]), -L / 2);
-    // front: two panels between the outer edge and the door's slanted edge (the door is open, flaps rolled and tied)
-    const DW = 0.42, DH = 1.05, door = half.map(([x, y], j) => { const t = j / (half.length - 1); return t < 0.8 ? [-DW + DW * (t / 0.8), DH * (t / 0.8)] : [0, DH + (RH - DH) * ((t - 0.8) / 0.2)]; });
-    loft(half, door, L / 2, 4); loft(half.map(([x, y]) => [-x, y]), door.map(([x, y]) => [-x, y]), L / 2, 4);
-    // the flaps rolled up along the door edges, tied with two tapes; the zip line
-    for (const sd of [-1, 1]) {
-      const p0 = toGround(new V3(sd * (DW + 0.02), 0.03, L / 2 + 0.04)), p1 = new V3(sd * 0.03, DH - 0.05, L / 2 + 0.04);
-      acc.add(limbGeo(p0, p1, 0.055, 0.04, 7, 3), (v) => tmp.copy(cB).multiplyScalar(0.82 + 0.15 * N.n2(v.y * 25, v.x * 9)), () => 0);
-      for (const t of [0.3, 0.7]) { const c = p0.clone().lerp(p1, t); acc.add(new THREE.TorusGeometry(0.058 - t * 0.012, 0.008, 4, 10).rotateX(Math.PI / 2).rotateZ(Math.atan2(p1.x - p0.x, p1.y - p0.y)).translate(c.x, c.y, c.z), () => cDirt, () => 0); }
-      acc.add(limbGeo(new V3(sd * 0.012, DH - 0.02, L / 2 + 0.005), new V3(sd * 0.012, RH - 0.02, L / 2 + 0.005), 0.006, 0.006, 3, 1), () => C('#2a2c24'), () => 0);
-    }
-    const W0 = W;
-    const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'tent', 0.12);
-    const tent = new THREE.Mesh(acc.build(), mat); tent.castShadow = true; tent.receiveShadow = true;
-    const poleAcc = new Acc(), ropeAcc = new Acc(), cPole = C('#6b6152'), cRope = C('#8c8468'), cPeg = C('#3b3128');
-    for (const z of [-L / 2 - 0.02, L / 2 + 0.02]) poleAcc.add(limbGeo(new V3(0, gl(0, z) - 0.05, z), new V3(0, RH + 0.08, z), 0.022, 0.02, 5, 1), () => cPole, () => 0);
-    const lines = [];
-    for (const sz of [-1, 1]) lines.push([new V3(0, RH + 0.05, sz * L / 2), new V3(0, 0, sz * (L / 2 + 1.15))]);
-    const k = HWL / (RH - HWL);
-    for (const side of [-1, 1]) for (const z of [-L / 2 + 0.05, 0, L / 2 - 0.05]) lines.push([new V3(side * (W + 0.06), HWL - 0.03, z), new V3(side * W * (1 + k), 0, z)]);
-    for (const [p0, p1] of lines) {
-      p1.y = gl(p1.x, p1.z) + 0.03;
-      ropeAcc.add(limbGeo(p0, p1, 0.006, 0.006, 3, 1), () => cRope, () => 0);
-      // a little wooden tensioner on the line, the peg driven in leaning away from the tent
-      const tz = p0.clone().lerp(p1, 0.82), dir = p1.clone().sub(p0).normalize();
-      poleAcc.add(limbGeo(tz.clone().addScaledVector(dir, -0.035), tz.clone().addScaledVector(dir, 0.035), 0.012, 0.012, 4, 1), () => cPole, () => 0);
-      const out = new V3(dir.x, 0, dir.z).normalize();
-      poleAcc.add(limbGeo(p1.clone().add(new V3(-out.x * 0.04, -0.12, -out.z * 0.04)), p1.clone().add(new V3(out.x * 0.035, 0.08, out.z * 0.035)), 0.016, 0.01, 4, 1), () => cPeg, () => 0);
-    }
-    const poles = new THREE.Mesh(poleAcc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pole', 0));
-    const ropes = new THREE.Mesh(ropeAcc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'rope', 0));
-    // inside: canvas floor, rolled sleeping bag at the back wall, backpack at a side wall
-    const inAcc = new Acc(), cFloor = C('#3f4231'), cBag = C('#4f6377'), cBag2 = C('#3c4c5c'), cStrap = C('#2a2a26'), cPack = C('#8a5f38'), cPack2 = C('#6e4a2c');
-    {
-      const fl = new THREE.PlaneGeometry(W0 * 1.98, L * 0.995, 14, 14); fl.rotateX(-Math.PI / 2);
-      const P = fl.attributes.position;
-      for (let i = 0; i < P.count; i++) { const x = P.getX(i), z = P.getZ(i), edge = Math.max(Math.abs(x) / (W0 * 0.98), Math.abs(z) / (L * 0.495)); P.setY(i, gl(x, z) + 0.035 + 0.012 * N.n2(x * 4, z * 4) + (edge > 0.93 ? 0.1 : 0)); /* follows the ground, bathtub rim under the walls */ }
-      fl.computeVertexNormals();
-      inAcc.add(fl, (v) => tmp.copy(cFloor).multiplyScalar(0.85 + 0.2 * N.n2(v.x * 6, v.z * 6)), () => 0);
-      const bag = new THREE.CylinderGeometry(0.15, 0.15, 0.78, 14, 1); bag.rotateZ(Math.PI / 2); bag.translate(0, 0.2 + gl(0, -L / 2 + 0.3), -L / 2 + 0.3);
-      inAcc.add(bag, (v) => (Math.abs(Math.abs(v.x) - 0.22) < 0.03 ? cStrap : (N.n2(v.x * 9, v.y * 9) > 0 ? cBag : cBag2)), () => 0);
-      for (const sx of [-1, 1]) { const end = new THREE.CircleGeometry(0.15, 14); end.rotateY(sx * Math.PI / 2); end.translate(sx * 0.39, 0.2 + gl(0, -L / 2 + 0.3), -L / 2 + 0.3); inAcc.add(end, (v) => tmp.copy(cBag2).lerp(cBag, Math.hypot(v.y - 0.2, v.z + L / 2 - 0.3) * 5), () => 0); }
-      // the rucksack (backpack.js): a modern ~60 l trekking pack, sand coloured, standing on the tent's axis in front of
-      // the sleeping bag (under the ridge there is room for its 70 cm), its back to the bag, its front to the door
-      const px = 0.2 * (R() < 0.5 ? -1 : 1), pz = -L / 2 + 0.66, ry = (R() - 0.5) * 0.4;
-      for (const [g0, cf] of backpackParts()) {
-        // colours from the pack's own frame, before it is moved into place
-        const g = g0.index ? g0.toNonIndexed() : g0, P = g.attributes.position, v = new THREE.Vector3(), cols = new Float32Array(P.count * 3);
-        for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); const c = cf(v); cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b; }
-        g.rotateY(ry); g.translate(px, gl(px, pz) + 0.035, pz);
-        let k = 0; inAcc.add(g, () => { const c = tmp.setRGB(cols[k * 3], cols[k * 3 + 1], cols[k * 3 + 2]); k++; return c; }, () => 0);
-      }
-    }
-    const inside = new THREE.Mesh(inAcc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'tentin', 0)); inside.receiveShadow = true;
-    const tg = new THREE.Group(); tg.add(tent, poles, ropes, inside);
-    tg.position.copy(tentP); tg.position.y -= 0.02;
-    // door faces the fire: local +z -> direction to fire
-    tg.rotation.y = yaw;
+    const G = tentGeometries({ sway, groups: { cloth: ['canvas', 'inner'], fixed: ['trim', 'gear', 'cap'] } });
+    for (const g of Object.values(G)) { const P = g.attributes.position; for (let i = 0; i < P.count; i++) P.setY(i, P.getY(i) + gl(P.getX(i), P.getZ(i))); g.computeBoundingSphere(); }
+    const cloth = new THREE.Mesh(G.cloth, patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'tent', 0.12));
+    const fixed = new THREE.Mesh(G.fixed, patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'tentin', 0));
+    for (const m of [cloth, fixed]) { m.castShadow = true; m.receiveShadow = true; }
+    const tg = new THREE.Group(); tg.add(cloth, fixed);
+    tg.position.copy(tentP);
+    tg.rotation.y = yaw; // local +z (the door) -> towards the fire
     group.add(tg);
   }
 
-  // ---- fire pit: stones, ash, logs, embers ----
+  // ---- fire pit (0.0.72): firepit.js after the reference: a ring of 13 stones (~1.4 m), earth and ash with charcoal,
+  // split and round firewood as a teepee, charred where the fire is; every point sits on the visible ground. The coals
+  // and the charred undersides (attribute glow) smoulder at night, flickering with the flames, and go out with the fire ----
   const fireG = new THREE.Group(); fireG.position.copy(fireP); group.add(fireG);
+  const PITGLOW = { value: 0 };
   {
-    const acc = new Acc(), cS = C('#7d776d'), cS2 = C('#5f5a52'), cLog = C('#3a2c20'), cChar = C('#141210');
-    // (0.0.67) the pit follows the ground: every stone, the foot of every log and every point of the ash sit on the
-    // visible terrain where they are (the clearing can slope; flat at the centre's height, the stones on the uphill
-    // side sank into the earth and those downhill floated)
     const G = world.Hmesh || H, gy = (x, z) => G(fireP.x + x, fireP.z + z) - fireP.y;
-    const nS = 11;
-    for (let k = 0; k < nS; k++) {
-      const a = k / nS * Math.PI * 2 + R() * 0.2, r = 0.42 + R() * 0.05, c = new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r);
-      c.y = Math.min(gy(c.x - 0.07, c.z), gy(c.x + 0.07, c.z), gy(c.x, c.z - 0.07), gy(c.x, c.z + 0.07)) + 0.035;
-      const base = R() < 0.5 ? cS : cS2;
-      acc.add(blobGeo(N, c, 0.08 + R() * 0.05, 0.7, 1, 0.25), (v, n) => tmp.copy(base).multiplyScalar(0.7 + 0.35 * Math.max(0, n.y) - 0.25 * sm(0.4, 0.2, Math.hypot(v.x, v.z))), () => 0);
-    }
-    for (let k = 0; k < 5; k++) {
-      const a = k / 5 * Math.PI * 2 + 0.3, p0 = new THREE.Vector3(Math.cos(a) * 0.34, gy(Math.cos(a) * 0.34, Math.sin(a) * 0.34) + 0.02, Math.sin(a) * 0.34), p1 = new THREE.Vector3(Math.cos(a) * 0.05, 0.3 + R() * 0.06, Math.sin(a) * 0.05);
-      acc.add(limbGeo(p0, p1, 0.045, 0.03, 6, 2), (v) => tmp.copy(cLog).lerp(cChar, sm(0.08, 0.25, v.y)), () => 0);
-    }
-    const ash = new THREE.RingGeometry(0.001, 0.38, 24, 4); ash.rotateX(-Math.PI / 2); // rings of points, not only the rim: the ash bends with the ground
-    { const P = ash.attributes.position; for (let i = 0; i < P.count; i++) P.setY(i, gy(P.getX(i), P.getZ(i)) + 0.012); ash.computeVertexNormals(); }
-    acc.add(ash, (v) => tmp.setRGB(0.09, 0.085, 0.08).multiplyScalar(1 + 0.6 * N.n2(v.x * 12, v.z * 12)), () => 0);
-    const m = new THREE.Mesh(acc.build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0)); m.receiveShadow = true; fireG.add(m);
+    const { geo } = firePitGeometry({ seed: 777, gy });
+    const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0);
+    const pb = mat.onBeforeCompile;
+    mat.onBeforeCompile = (sh, r) => {
+      pb(sh, r); sh.uniforms.uPitGlow = PITGLOW;
+      sh.vertexShader = 'attribute float glow;\nvarying float vGlow;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGlow = glow;');
+      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow;\n#include <dithering_fragment>');
+    };
+    const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; fireG.add(m);
   }
   const emberMat = new THREE.MeshBasicMaterial({ color: '#ff5a10', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-  const embers = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 6).scale(1, 0.25, 1), emberMat); embers.position.y = 0.04; fireG.add(embers);
+  const embers = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 6).scale(1, 0.25, 1), emberMat); embers.position.y = 0.04; fireG.add(embers);
 
   // ---- flames: crossed quads with a procedural fire shader ----
   const FU = { uFire: { value: 1 }, uFlick: { value: 1 } };
   {
     const pos = [], uv = [], sd = [], idx = [];
-    for (let k = 0; k < 3; k++) {
-      const a = k / 3 * Math.PI, c = Math.cos(a), s = Math.sin(a), w = 0.3, h = 1.0, b = pos.length / 3;
-      for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { pos.push((u - 0.5) * 2 * w * c, 0.06 + v * h, (u - 0.5) * 2 * w * s); uv.push(u, v); sd.push(k * 0.37); }
+    for (let k = 0; k < 5; k++) { // (0.0.72) five tongues, ~1.2 m, over the wider teepee
+      const a = k / 5 * Math.PI, c = Math.cos(a), s = Math.sin(a), w = 0.34, h = 1.2, b = pos.length / 3;
+      for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { pos.push((u - 0.5) * 2 * w * c, 0.06 + v * h, (u - 0.5) * 2 * w * s); uv.push(u, v); sd.push(k * 0.37 + (k > 2 ? 0.11 : 0)); }
       idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('seed', new THREE.Float32BufferAttribute(sd, 1)); g.setIndex(idx);
@@ -334,19 +244,22 @@ export function createCamp(world, Q, scene, coarse) {
     FU.uFire.value = fire; FU.uFlick.value = flick;
     SU.uSmoke.value = smokeAmt; SU.uSmokeDark.value = Math.min(1, e.rain * 0.5 + smolder * 0.4);
     emberMat.color.setRGB(1, 0.32, 0.06).multiplyScalar(0.25 + 0.75 * Math.max(fire, smolder * 0.35) * flick);
-    const li = Math.max(fire * flick, smolder * 0.08) * (0.25 + 0.75 * e.night);
+    // (0.0.72) by day the fire hardly lights its surroundings (it tinted the new pit's stones and earth orange at noon)
+    const li = Math.max(fire * flick, smolder * 0.08) * (0.07 + 0.93 * e.night);
     if (light) light.intensity = 5 * li;
     GU.uGlow.value = li * (light ? 0.35 : 1);
+    // the coals and charred wood smoulder: strong at night, faint by day, and dying slowly when the fire goes out
+    PITGLOW.value = Math.max(fire * flick, smolder * 0.5) * (0.12 + 0.88 * e.night) * 1.1;
   }
   function setVisible(v) { group.visible = v; }
   function dispose() { group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
   return {
-    update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.42, halfL: 1.2,
+    update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85,
     get state() { return { fire, smoke: smokeAmt, out }; },
     blocks: (x, z) => {
       if (!group.visible) return false;
       const dx = x - tentP.x, dz = z - tentP.z, lx = dx * Math.cos(yaw) - dz * Math.sin(yaw), lz = dx * Math.sin(yaw) + dz * Math.cos(yaw);
-      return (Math.abs(lx) < 1.4 && Math.abs(lz) < 1.45) || Math.hypot(x - fireP.x, z - fireP.z) < 0.65;
+      return (Math.abs(lx) < 1.15 && Math.abs(lz) < 0.92) || Math.hypot(x - fireP.x, z - fireP.z) < 0.75;
     },
   };
 }

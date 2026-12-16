@@ -103,7 +103,7 @@ vec4 mvPosition = vec4(transformed, 1.0);
     vec2 d = o - uCampA.xy;
     vec2 l = vec2(d.x * uCampB.x - d.y * uCampB.y, d.x * uCampB.y + d.y * uCampB.x); // tent-local (x across, y along)
     bool inTent = abs(l.x) < uCampB.z + 0.12 && abs(l.y) < uCampB.w + 0.35;
-    bool inPit = length(o - uCampA.zw) < 0.78;
+    bool inPit = length(o - uCampA.zw) < 0.95;
     if (inTent || inPit) mvPosition.y -= 5.0;
   }
   #endif

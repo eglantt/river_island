@@ -49,5 +49,18 @@ open('fish-demo.html', 'w', encoding='utf-8').write(html)
 PY
 rm -f dist/fish.js
 ls -l fish-demo.html
+# tent and fire pit pages (0.0.72): the new models on their own, orbit camera
+for pair in "tent-demo:Палатка" "firepit-demo:Кострище"; do
+  n="${pair%%:*}"; t="${pair#*:}"
+  npx esbuild src/$n.js --bundle --minify --format=iife --target=es2019 --outfile=dist/$n.js --log-level=warning
+  python3 - "$n" "$t" <<'PY'
+import sys
+n, t = sys.argv[1], sys.argv[2]
+b = open(f'dist/{n}.js', encoding='utf-8').read().replace('</script', '<\\/script')
+html = '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Остров на реке — ' + t.lower() + '</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}canvas{display:block}#n{position:fixed;left:12px;top:10px;font:14px system-ui,sans-serif;color:#333}</style></head><body><div id="n">' + t + '. Перетаскивайте, чтобы повернуть; колесо — приблизить.</div><script>' + b + '</script></body></html>'
+open(f'{n}.html', 'w', encoding='utf-8').write(html)
+PY
+  rm -f dist/$n.js; ls -l $n.html
+done
 python3 gen_pwa.py
 ls -l index.html
