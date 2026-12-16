@@ -20,7 +20,7 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 
-const VERSION = '0.0.70 alpha';
+const VERSION = '0.0.71 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -234,9 +234,13 @@ function treeNear() {
   for (const t of world.trunks) if (t[4] && t[3] !== 'dead') d = Math.min(d, Math.hypot(t[0] - c.x, t[1] - c.z) - t[4] * 0.3);
   return (treeNearV = Math.min(1, Math.max(0, 1 - d / 22)));
 }
+// (0.0.71) the twilight in more steps (was -9 -> -3 in one): the afterglow builds from ~12 deg below the horizon,
+// strongest near it, fading to ~+10 deg; no steep stretch (the glow no longer comes on "like a switch")
 const keysPal = [
-  [-18, '#03050c', '#0a1020', '#000000'], [-9, '#0a1230', '#1d2650', '#24183a'], [-3, '#1c2c5a', '#b4685c', '#ff6a3a'],
-  [2, '#365791', '#f0915a', '#ff9a5a'], [9, '#4a78c0', '#f0c391', '#ffc78e'], [24, '#3f7bd6', '#b8d3ec', '#ffeccc'], [60, '#2f6fd6', '#c4ddf3', '#fff4dd'],
+  [-18, '#03050c', '#0a1020', '#000000'], [-12, '#070b1c', '#121a38', '#0d0a18'], [-9, '#0b1430', '#1f2852', '#2a1a3a'],
+  [-6, '#12204a', '#4a3a62', '#7a3a40'], [-4, '#182856', '#86525e', '#c8503a'], [-2, '#213560', '#c06a56', '#ff6a3a'],
+  [0, '#2a4478', '#e08258', '#ff854a'], [2, '#365791', '#f0915a', '#ff9a5a'], [5, '#4068a8', '#f0aa78', '#ffb072'],
+  [9, '#4a78c0', '#f0c391', '#ffc78e'], [24, '#3f7bd6', '#b8d3ec', '#ffeccc'], [60, '#2f6fd6', '#c4ddf3', '#fff4dd'],
 ].map(([e, z, h, g]) => [e, new THREE.Color(z), new THREE.Color(h), new THREE.Color(g)]);
 const sunPal = [[-3, '#ff4a1a'], [2, '#ff7a35'], [8, '#ffa865'], [20, '#ffdcb5'], [50, '#fff4e6']].map(([e, c]) => [e, new THREE.Color(c)]);
 function pal(list, e, idx, out) {
@@ -253,7 +257,7 @@ function dirFor(h, maxEl) {
 }
 // (0.0.69) where the light that casts the shadows (the sun by day, the moon by night) is at hour h of the day
 function lightAt(h, day) {
-  const sd = dirFor(h, 0.98); if (Math.asin(sd.y) * 57.3 > -2.5) return [sd, true];
+  const sd = dirFor(h, 0.98); if (Math.asin(sd.y) * 57.3 > -3) return [sd, true];
   const phase = (((day + h / 24) / 29.5) + 0.42) % 1; return [dirFor(((h - phase * 24) % 24 + 24) % 24, 0.85), false];
 }
 // how far the shadow of a 12 m tall thing lies from its foot, along the ground (x, z), for a light direction
@@ -269,7 +273,7 @@ function updateEnv(dt) {
   const md = dirFor(((h - phase * 24) % 24 + 24) % 24, 0.85), mBright = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
   U.uSunDir.value.copy(sd); U.uMoonDir.value.copy(md); U.uMoonPhase.value = phase;
   const night = sm(-2, -12, el); U.uNight.value = night * (1 - W.cover * 0.85);
-  U.uMoonVis.value = sm(-0.02, 0.06, md.y) * (0.25 + 0.75 * night);
+  U.uMoonVis.value = 0.25 + 0.75 * night; // (0.0.71) the disc is cut by the horizon and hidden by the mountains in front, not dimmed before
   // weather transitions
   const tw = WEATHER[S.weather], k = Math.min(1, dt * weatherRate * 3);
   for (const key of ['cover', 'dark', 'rain', 'near', 'far', 'wind', 'mist', 'storm']) W[key] += (tw[key] - W[key]) * k;
@@ -281,29 +285,36 @@ function updateEnv(dt) {
   pal(keysPal, el, 1, zen); pal(keysPal, el, 2, hor); pal(keysPal, el, 3, glow); pal(sunPal, el, 1, sc);
   const c = W.cover, dk = W.dark;
   zen.lerp(grey(zen, 1 - dk * 0.6), c * 0.85); hor.lerp(grey(hor, 1.02 - dk * 0.5), c * 0.8); glow.multiplyScalar(1 - c * 0.6);
-  const sunInt = sm(-2.5, 7, el) * (1 - 0.8 * dk - 0.12 * c);
+  // (0.0.71) the direct sun weakens a little low in the sky and ends as the disc goes under the true horizon (it used to
+  // fade from 7 deg up, while the disc still shone); the mountains take it off as they cover the disc (sOcc below)
+  const sunEl = sm(-1.0, 0.8, el) * (0.4 + 0.6 * sm(0, 12, el));
+  const sunInt = sunEl * (1 - 0.8 * dk - 0.12 * c);
   // (0.0.68) in fog and under a closed sky the light comes from all round, not from the sun: the direct share (what
   // casts shadows, glints on the water, shines through the leaves) drops — fog ~13%, overcast / rain ~25% — and as
   // much goes to the sky light, so the scene keeps its brightness. Clear and partly cloudy are unchanged.
   const kDir = 1 - Math.max(0.87 * W.mist, 0.75 * sm(0.55, 0.9, c)), kDiff = 1 - kDir;
   U.uZen.value.copy(zen); U.uHor.value.copy(hor); U.uGlow.value.copy(glow); U.uSunCol.value.copy(sc);
-  U.uSunVis.value = sm(-2.5, 5, el) * (1 - dk * 0.85) * kDir;
+  U.uSunVis.value = sunEl * (1 - dk * 0.85) * kDir;
   const day = sm(-6, 6, el);
   U.uCloudLit.value.copy(sc).multiplyScalar(sunInt * 1.1).add(tc.copy(zen).multiplyScalar(0.55)).add(tc.copy(hor).multiplyScalar(0.35 * day))
     .add(tc.setRGB(0.05, 0.06, 0.09).multiplyScalar(mBright * night)).multiplyScalar(1 - dk * 0.5);
   U.uCloudDark.value.copy(hor).lerp(zen, 0.5).multiplyScalar(0.55 - dk * 0.25 + night * 0.1);
   // occlusion by the ridge line (horizon profile)
-  const occ = (d) => { const hz = world.horizonEl(Math.atan2(d.z, d.x)); return sm(hz - 0.004, hz + 0.01, Math.asin(d.y)); };
-  const sOcc = occ(sd), mOcc = occ(md);
-  { const hzM = world.horizonMtn(Math.atan2(sd.z, sd.x)); U.uSunOccM.value = sm(hzM - 0.004, hzM + 0.008, Math.asin(sd.y)); }
+  // (0.0.71) the share of the disc above the ridge (disc radii as drawn: sun ~1.5 deg, moon ~1.6 deg): the light goes as
+  // the disc goes behind the mountains, and is gone only when the whole disc is
+  const occ = (d, R) => { const hz = world.horizonEl(Math.atan2(d.z, d.x)); return sm(hz - R, hz + R, Math.asin(d.y)); };
+  const sOcc = occ(sd, 0.026), mOcc = occ(md, 0.028);
+  U.uSunOccM.value = (1 - dk * 0.85) * kDir; // the disc itself: only clouds and fog dim it
   U.uSunOcc.value = sOcc; U.uMoonOcc.value = mOcc;
   // lights
-  let lI; const lDir = tc2.copy(el > -2.5 ? sd : md).normalize();
-  if (el > -2.5) { lCol.copy(sc); lI = 2.7 * sunInt * sOcc; }
-  else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * sm(0, 0.12, md.y) * (1 - 0.75 * c) * mOcc; }
+  let lI; const lDir = tc2.copy(el > -3 ? sd : md).normalize();
+  // (0.0.71) sun and moon hand over where both are ~0 (sun light ends at -1 deg, the moon's grows from -3 to -10 deg of
+  // the sun as the sky darkens): no moonlight coming on like a switch
+  if (el > -3) { lCol.copy(sc); lI = 2.7 * sunInt * sOcc; }
+  else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * (0.5 + 0.5 * sm(0, 0.15, md.y)) * (1 - 0.75 * c) * mOcc * sm(-3, -10, el); }
   const lOff = lI * kDiff * Math.max(0.15, lDir.y); lI *= kDir; // (0.0.68) the direct share; lOff goes to the sky light
   {
-    const isSun = el > -2.5, hr = S.paused ? 0 : 24 / (S.cycle * 60); // game hours per second
+    const isSun = el > -3, hr = S.paused ? 0 : 24 / (S.cycle * 60); // game hours per second
     // the next step: as long as the 12 m shadow takes to move ~1.5 texels (0.1–30 s); the new map is made where the
     // light will be at its end, so the shadow on screen keeps up with the sun
     const newStep = () => {
@@ -336,7 +347,7 @@ function updateEnv(dt) {
   }
   hemi.color.copy(zen).lerp(hor, 0.45).lerp(tc.setRGB(0.09, 0.12, 0.26), night * 0.85);
   hemi.groundColor.setRGB(0.16, 0.17, 0.09).multiplyScalar(0.3 + 0.7 * day);
-  hemi.intensity = (0.55 + 0.55 * day) * (1 - dk * 0.3) + U.uFlash.value * 3 + DIFF_G * (el > -2.5 ? 1 : 2) * lOff; // (0.0.68) the sun- or moonlight taken off the direct share
+  hemi.intensity = (0.55 + 0.55 * day) * (1 - dk * 0.3) + U.uFlash.value * 3 + DIFF_G * (el > -3 ? 1 : 2) * lOff; // (0.0.68) the sun- or moonlight taken off the direct share
   U.uAmb.value.copy(hemi.color).multiplyScalar(hemi.intensity * 0.65);
   renderer.toneMappingExposure = 0.85 + 0.75 * night + 0.25 * dk;
   // fog

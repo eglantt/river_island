@@ -412,7 +412,7 @@ export function skyMaterial() {
           }
           col += vec3(0.55, 0.65, 0.9) * (pow(max(md,0.0), 900.0)*0.35 + pow(max(md,0.0), 60.0)*0.04) * uMoonVis * (1.0 - uDark);
           // sun disk
-          col += uSunCol * smoothstep(0.99955, 0.99975, sd) * 14.0 * uSunVis * uSunOccM;
+          col += uSunCol * smoothstep(0.99955, 0.99975, sd) * 14.0 * uSunOccM; // (0.0.71) uSunOccM: only clouds / fog dim the disc; the mountains hide it by being in front, the horizon (d.y > 0) cuts it
           // clouds
           vec2 uv = d.xz / (d.y + 0.06) * 0.35;
           float den = cloudDensity(uv);

@@ -343,6 +343,7 @@ export function buildWorld(seed, Q) {
 
   // ---------- mountains: polar height grid, eroded to natural slopes ----------
   const r0 = 1180, r1 = 5600, GA = 512, GR = 56, LR = Math.log(r1 / r0);
+  const FOLD = { off: 12, bend: 25, depth: 0.7, b0: 2600, b1: 4000, end: 4600, w0: 220, w1: 0.09 }; // variant B, chosen 17.12
   const thE = Math.atan2(mz(1250), 1250), thW = Math.atan2(mz(-1250), -1250);
   const grid = new Float32Array((GA + 1) * (GR + 1));
   {
@@ -350,7 +351,14 @@ export function buildWorld(seed, Q) {
       const c = Math.cos(th), s = Math.sin(th), px = c * r, pz = s * r;
       const wx = px + 450 * N.n2(px * 0.00035 + 11, pz * 0.00035), wz = pz + 450 * N.n2(px * 0.00035, pz * 0.00035 + 17);
       const da = (a, b) => { let q = a - b; q = Math.atan2(Math.sin(q), Math.cos(q)); return q; };
-      const valley = (Math.exp(-Math.pow(da(th, thE), 2) * 22) + Math.exp(-Math.pow(da(th, thW), 2) * 22)) * (1 - sm(2400, 3400, r));
+      // (0.0.71) a fold at each end of the river: a side valley that starts a little to the side of the river's line and
+      // bends away behind a spur; a farther mountain closes it (nothing cut through to the horizon). FOLD: side offset
+      // and bend (degrees), depth (share of the height taken away), where it bends and ends (m)
+      const fold = (th0, sgn) => {
+        const tc = th0 + sgn * (FOLD.off + FOLD.bend * sm(FOLD.b0, FOLD.b1, r)) / 57.3, w = FOLD.w0 + FOLD.w1 * (r - r0);
+        const q = da(th, tc) * r / w; return Math.exp(-q * q) * sm(r0 - 50, r0 + 500, r) * (1 - sm(FOLD.end - 500, FOLD.end + 300, r));
+      };
+      const valley = Math.max(fold(thE, 1), fold(thW, 1));
       // forested foothills
       const foot = sm(r0 + 80, 1800, r) * (1 - sm(2400, 3600, r) * 0.6) * (110 + 190 * (N.fbm(wx * 0.0011, wz * 0.0011, 3) * 0.5 + 0.5));
       // main range: broad massifs carved by ridges
@@ -359,7 +367,7 @@ export function buildWorld(seed, Q) {
       const ridge = N.ridged(wx * 0.00048 + 3, wz * 0.00048, 4);
       const main = mass * (260 + 980 * broad * broad) * (0.5 + 0.5 * ridge);
       const base = -25 + 55 * sm(r0, r0 + 350, r);
-      return base + (foot + main) * (1 - 0.55 * valley);
+      return base + (foot + main) * (1 - FOLD.depth * valley);
     };
     for (let j = 0; j <= GR; j++) { const r = r0 * Math.exp(LR * j / GR); for (let i = 0; i <= GA; i++) grid[j * (GA + 1) + i] = raw(r, i / GA * Math.PI * 2); }
     const at = (i, j) => j * (GA + 1) + ((i % GA) + GA) % GA;
