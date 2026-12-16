@@ -89,16 +89,16 @@ export function createCamp(world, Q, scene, coarse) {
   // split and round firewood as a teepee, charred where the fire is; every point sits on the visible ground. The coals
   // and the charred undersides (attribute glow) smoulder at night, flickering with the flames, and go out with the fire ----
   const fireG = new THREE.Group(); fireG.position.copy(fireP); group.add(fireG);
-  const PITGLOW = { value: 0 };
+  const PITGLOW = { value: 0 }, PITLIT = { value: 0 }; // PITLIT: on phones (no real light) the fire lights its own pit
   {
     const G = world.Hmesh || H, gy = (x, z) => G(fireP.x + x, fireP.z + z) - fireP.y;
     const { geo } = firePitGeometry({ seed: 777, gy });
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0);
     const pb = mat.onBeforeCompile;
     mat.onBeforeCompile = (sh, r) => {
-      pb(sh, r); sh.uniforms.uPitGlow = PITGLOW;
+      pb(sh, r); sh.uniforms.uPitGlow = PITGLOW; sh.uniforms.uPitLit = PITLIT;
       sh.vertexShader = 'attribute float glow;\nvarying float vGlow;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGlow = glow;');
-      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow;\n#include <dithering_fragment>');
+      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow, uPitLit;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow + vColor * vec3(1.0, 0.55, 0.25) * uPitLit;\n#include <dithering_fragment>');
     };
     const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; fireG.add(m);
   }
@@ -209,16 +209,19 @@ export function createCamp(world, Q, scene, coarse) {
   let light = null, glow = null;
   const GU = { uGlow: { value: 0 } };
   if (!coarse) { light = new THREE.PointLight('#ff9a4a', 0, 14, 1.6); light.position.copy(fireP).add(new THREE.Vector3(0, 0.7, 0)); group.add(light); }
-  {
-    const n = 18, S = 12, pos = [];
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) { const x = fireP.x + (i / n - 0.5) * S, z = fireP.z + (j / n - 0.5) * S; pos.push(x, Math.max(H(x, z), 0) + 0.05, z); }
+  // (0.0.73) the painted ground glow only on phones (no real light there); on desktop the point light lights the ground.
+  // It hugs the visible ground (1 cm up, 0.33 m mesh) and fades out inside the pit's ring, so it never lies over the
+  // stones, the ash and the wood like a haze (it did in 0.0.72: 5 cm up on a 0.67 m mesh)
+  if (coarse) {
+    const n = 36, S = 12, pos = [], Gm = world.Hmesh || H;
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) { const x = fireP.x + (i / n - 0.5) * S, z = fireP.z + (j / n - 0.5) * S; pos.push(x, Math.max(Gm(x, z), 0) + 0.01, z); }
     const idx = []; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * (n + 1) + i; idx.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
     glow = new THREE.Mesh(g, new THREE.ShaderMaterial({
       uniforms: Object.assign({ uC: { value: fireP } }, GU), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }',
-      fragmentShader: 'uniform vec3 uC; uniform float uGlow; varying vec3 vW; void main(){ float d = length(vW.xz - uC.xz); float f = exp(-d*d*0.09) * uGlow; gl_FragColor = vec4(vec3(1.0,0.42,0.1)*f*0.35, 1.0); }',
+      fragmentShader: 'uniform vec3 uC; uniform float uGlow; varying vec3 vW; void main(){ float d = length(vW.xz - uC.xz); float f = exp(-d*d*0.09) * smoothstep(0.55, 0.8, d) * uGlow; gl_FragColor = vec4(vec3(1.0,0.42,0.1)*f*0.35, 1.0); }',
     }));
     glow.renderOrder = 4; group.add(glow);
   }
@@ -247,9 +250,10 @@ export function createCamp(world, Q, scene, coarse) {
     // (0.0.72) by day the fire hardly lights its surroundings (it tinted the new pit's stones and earth orange at noon)
     const li = Math.max(fire * flick, smolder * 0.08) * (0.07 + 0.93 * e.night);
     if (light) light.intensity = 5 * li;
-    GU.uGlow.value = li * (light ? 0.35 : 1);
+    GU.uGlow.value = li;
     // the coals and charred wood smoulder: strong at night, faint by day, and dying slowly when the fire goes out
     PITGLOW.value = Math.max(fire * flick, smolder * 0.5) * (0.12 + 0.88 * e.night) * 1.1;
+    PITLIT.value = light ? 0 : li * 0.9;
   }
   function setVisible(v) { group.visible = v; }
   function dispose() { group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
