@@ -133,7 +133,7 @@ function build() {
     audio.setFrogs(pts);
   }
   fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); gulls = createGulls(world, Q, scene); wfx = createWaterFx(scene, Q); snakes = createSnakes(world, Q, scene); fish = createFish(world, Q, scene);
-  if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna });
+  if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna, world, scene, camera, renderer, sun, sun2, hemi });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
   U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
   P.pos.set(world.spawn[0], world.H(world.spawn[0], world.spawn[1]) + P.eye, world.spawn[1]); P.pitch = 0.02; P.gy = P.pos.y; P.jy = 0; P.vy = 0;

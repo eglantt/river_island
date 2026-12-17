@@ -99,7 +99,7 @@ function foliageMats(Q) {
 }
 export function buildWorld(seed, Q) {
   let Hmesh = null;
-  let world_bake = () => {}, world_dispose = () => {}, bushImpGeo = null;
+  let world_bake = () => {}, world_dispose = () => {}, bushImpGeo = null, world_demo = null;
   const bushList = [], demoPts = [], poplarPts = []; let world_lilyStat = null, world_cliffRoots = [], Rsrc = rng(seed); const R = () => Rsrc(), N = makeNoise(seed), group = new THREE.Group();
   // Each block of the world draws from its own random stream that depends only on the seed (never on the quality
   // preset): a quality-dependent count in one block (leaves, grass blades...) must not shift what comes after it.
@@ -1961,6 +1961,7 @@ export function buildWorld(seed, Q) {
       return parts;
     };
     const bx = -700, bz = (dd) => mz(bx) - cliffSide * (hwAt(bx) + dd); // a flat spot far away (the models are only photographed)
+    world_demo = { grow: (kind, h) => grow(kind, bx + 90, bz(220), h), LGI, barkTex }; // (flashlight demo) one more tree on demand, the same way
     const setB = impSet('impB', [grow('birch', bx, bz(220)), grow('oak', bx + 30, bz(220)), grow('poplar', bx + 60, bz(220), 16)], 12, 19, 9, Q.atlas >= 512 ? 128 : Q.atlas >= 320 ? 96 : 64);
     const wB = [0.42, 0.43, 0.15]; // birch, oak, poplar
     const byV = [[], [], []]; for (const r of decImp) { const e = r[0].elements, u = Math.abs(Math.sin(e[12] * 0.731 + e[14] * 1.913)) % 1; byV[u < wB[0] ? 0 : u < wB[0] + wB[1] ? 1 : 2].push(r); }
@@ -2118,7 +2119,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
+  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
 }
 
 export function disposeGroup(g) {

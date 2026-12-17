@@ -22,6 +22,18 @@ open('wind-demo.html', 'w', encoding='utf-8').write(t.replace('/*BUNDLE*/', b))
 PY
 rm -f dist/demo.js
 ls -l wind-demo.html
+# flashlight demo page: a dark room on the island's shore with the game's birch, bush, reeds, grass, water and tent
+npx esbuild src/flash-entry.js --bundle --minify --format=iife --target=es2019 --outfile=dist/flash.js --log-level=warning
+python3 - <<'PY'
+t = open('template.html', encoding='utf-8').read()
+b = open('dist/flash.js', encoding='utf-8').read().replace('</script', '<\\/script')
+import re
+t = re.sub(r'<title>.*?</title>', '<title>Остров на реке — демо фонарика</title>', t, count=1)
+t = re.sub(r'<link rel="manifest"[^>]*>', '', t)
+open('flashlight-demo.html', 'w', encoding='utf-8').write(t.replace('/*BUNDLE*/', b))
+PY
+rm -f dist/flash.js
+ls -l flashlight-demo.html
 # birds lab page: only the birds, orbit camera, pose gallery (own template)
 npx esbuild src/birds-lab.js --bundle --minify --format=iife --target=es2019 --outfile=dist/birds.js --log-level=warning
 python3 - <<'PY'
