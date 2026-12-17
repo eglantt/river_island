@@ -98,7 +98,7 @@ export function createCamp(world, Q, scene, coarse) {
     mat.onBeforeCompile = (sh, r) => {
       pb(sh, r); sh.uniforms.uPitGlow = PITGLOW;
       sh.vertexShader = 'attribute float glow;\nvarying float vGlow;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGlow = glow;');
-      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow; \n#include <dithering_fragment>');
+      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow;\n' + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= 1.0 - 0.3 * uWet * (1.0 - clamp(vGlow, 0.0, 1.0)); // (0.0.91) wet in the rain: darker').replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow; \n#include <dithering_fragment>');
     };
     // (0.0.74) the pit casts no shadow (as the old one; in the evening sun the teepee laid a long dark smear on the grass
     // that the firelight could not lift) and wins against the ground when far away (its earth is only 2-3 cm up)

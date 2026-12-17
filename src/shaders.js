@@ -29,6 +29,7 @@ export const U = {
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
   // (0.0.85) ground fog (see HFOG): x density at the water (1/m), y height scale (m), z water level, w clumps (0 on low);
   // uHFS: sun direction, forward glow; uHFW: xy clumps' drift (noise units)
+  uTentY: { value: 0 }, // (0.0.91) the tent's ground height: fireflies keep out of it
   uPit: { value: new THREE.Vector2(0.95, 0.95) }, // (0.0.87) grass round the fire pit: hidden inside x, trodden down (lower, drier) out to y
   uRockB: { value: 0.04 }, // (0.0.86) stone relief depth (m)
   uHF: { value: new THREE.Vector4(0, 0.9, 0, 1) }, uHFS: { value: new THREE.Vector4(0, 1, 0, 0) }, uHFW: { value: new THREE.Vector2() },
@@ -89,6 +90,7 @@ if (!THREE.ShaderChunk.fog_fragment.includes('hfAmt') || !THREE.ShaderChunk.fog_
 // relief (bump) that catches the light. Finer layers fade out with distance (no shimmer)
 const RNOISE = /* glsl */`
 uniform float uRockB;
+uniform vec4 uFlashP, uFlashD, uFlashC, uFireW; uniform vec2 uFlashK;
 float rH3(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x + p.y + p.z)); }
 float rSpeck(vec3 p, float th){ vec3 i = floor(p), f = fract(p); float h = rH3(i);
   vec3 o = vec3(rH3(i + 11.1), rH3(i + 23.7), rH3(i + 5.3)) * 0.4 + 0.3; float r = 0.2 + 0.18 * rH3(i + 41.0);
@@ -99,6 +101,7 @@ float rN3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0 - 2.0*f);
 `;
 const ROCKCOL = /* glsl */`
   #ifdef ROCK
+  float rockWet = 0.0;
   {
     float px = length(fwidth(vWp));
     float fG = 1.0 - smoothstep(0.004, 0.012, px);
@@ -151,6 +154,16 @@ const ROCKCOL = /* glsl */`
     vec3 wn = normalize(vWN);
     float mo = smoothstep(0.62, 0.95, wn.y + max(-wn.z, 0.0) * 0.45 + (rN3(vWp * 2.5 + 5.0) - 0.5) * 0.7) * smoothstep(0.6, 0.76, rN3(vWp * 1.2 + 9.0) * 0.75 + rN3(vWp * 6.0) * 0.25);
     c = mix(c, vec3(0.12, 0.19, 0.05) * (0.75 + 0.5 * rN3(vWp * 24.0)), mo * 0.8);
+    // (0.0.91) wet in the rain (uWet: up in ~35 s of rain, down in ~3.5 min after it): darker (~38%) and a little richer;
+    // drying unevenly: the tops and the sunny sides first, the foot, the hollows and the mossy places last, by a patchy
+    // edge. rockWet feeds the sheen (below)
+    {
+      float dp = rN3(vWp * 1.7 + 51.0) * 0.6 + rN3(vWp * 5.0 + 3.0) * 0.4;
+      float up = clamp(wn.y * 0.5 + 0.5, 0.0, 1.0) * 0.6 + max(dot(wn, uSunDir), 0.0) * 0.4;
+      float th = max(0.03, 0.65 * (dp * 0.5 + up * 0.5) - 0.05 - mo * 0.15);
+      rockWet = clamp((uWet - th) / 0.15, 0.0, 1.0);
+      c = mix(c, c * vec3(0.64, 0.62, 0.58), rockWet * (1.0 - 0.4 * mo));
+    }
     diffuseColor.rgb = c;
   }
   #endif
@@ -442,6 +455,10 @@ const SPOT2 = (() => {
       RE_Direct( directLight, geometryPosition, nS_, geometryViewDir, geometryClearcoatNormal, material, rS_ );
       tSpot_ += rS_.directDiffuse;
     #else
+      #ifdef HIDECAMP
+        // (0.0.91) grass, cattail, flowers: the torch close by x0.82 (looking down it went nearly white), back to x1 by 12 m
+        directLight.color *= mix(0.82, 1.0, smoothstep(6.0, 12.0, length(geometryPosition)));
+      #endif
       #ifdef TBOOST
         // (0.0.84) only off at a distance (x1 within ~4 m, x3.5 from ~12 m): under the feet it blew the grass cards out
         directLight.color *= mix(1.0, 3.5, smoothstep(4.0, 12.0, length(geometryPosition)));
@@ -460,6 +477,7 @@ const SPOT2 = (() => {
           float nl_ = dot(geometryNormal, directLight.direction);
           float gr_ = smoothstep(0.0, 0.04, diffuseColor.g - max(diffuseColor.r, diffuseColor.b)) * smoothstep(0.2, 0.6, vWp.y);
           if (nl_ > 0.0) directLight.color *= mix(1.0, max(1.0, 0.45 / max(nl_, 0.01)), gr_);
+          directLight.color *= mix(1.0, mix(0.82, 1.0, smoothstep(6.0, 12.0, length(geometryPosition))), gr_); // (0.0.91) grassy ground close by x0.82, as the grass
         }
       #endif
       #ifdef BAT
@@ -489,7 +507,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
-    if (mat.defines.ROCK !== undefined) { sh.uniforms.uRockB = U.uRockB; sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', ROCKNRM); }
+    if (mat.defines.ROCK !== undefined) { for (const k of ['uRockB', 'uFlashP', 'uFlashD', 'uFlashC', 'uFlashK', 'uFireW']) sh.uniforms[k] = U[k]; sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', ROCKNRM); }
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
     if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined || mat.defines.TVERT !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\n#ifdef HIDECAMP\nvarying float vTrm;\nuniform vec2 uPit;\n#ifndef PITK\n#define PITK 0.05\n#endif\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
@@ -560,6 +578,28 @@ export function patch(mat, key, amp = 0, defs = {}) {
         vec3 cp = vWp + uSunDir * ((1000.0 - vWp.y) / max(uSunDir.y, 0.06));
         float cs = cloudCov(cloudDensity(cp.xz * 0.00035));
         outgoingLight *= 1.0 - cs * 0.5 * uSunVis * uSunOcc;
+        #ifdef ROCK
+        { // (0.0.91) the wet sheen: the sky at grazing angles, the sun, the torch and the campfire; a rough surface, so
+          // soft and grainy (the fine relief breaks it up); on dry stone only a trace of the torch's (10%)
+          vec3 V_ = normalize(cameraPosition - vWp), N_ = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          float gr_ = 0.55 + 0.9 * rN3(vWp * 60.0);
+          vec3 R_ = reflect(-V_, N_), sh_ = vec3(0.0);
+          float fr_ = pow(1.0 - max(dot(V_, N_), 0.0), 4.0);
+          sh_ += uHor * fr_ * 0.22 * (1.0 - 0.5 * uDark);
+          sh_ += uSunCol * pow(max(dot(R_, uSunDir), 0.0), 40.0) * 0.35 * uSunVis * uSunOcc * (1.0 - cs * 0.8);
+          sh_ *= rockWet;
+          if (uFlashP.w > 0.001) {
+            vec3 Lh = uFlashP.xyz - vWp; float dh = length(Lh); Lh /= dh;
+            float cone = smoothstep(uFlashD.w, uFlashC.w, dot(-Lh, uFlashD.xyz)), dK = uFlashK.y / (1.0 + pow(dh, uFlashK.x));
+            sh_ += uFlashC.rgb * uFlashP.w * cone * dK * pow(max(dot(N_, normalize(Lh + V_)), 0.0), 60.0) * 1.0 * (0.3 + 1.4 * rN3(vWp * 25.0)) * (0.1 + 0.9 * rockWet);
+          }
+          if (uFireW.w > 0.001) {
+            vec3 Lf = uFireW.xyz - vWp; float df = length(Lf); Lf /= df;
+            sh_ += vec3(1.0, 0.45, 0.13) * pow(max(dot(N_, normalize(Lf + V_)), 0.0), 40.0) * uFireW.w * 6.0 / (6.0 + df * df) * rockWet;
+          }
+          outgoingLight += sh_ * gr_;
+        }
+        #endif
         #ifdef MTN
           vec3 vd = vWp - cameraPosition; float dist = length(vd); vd /= dist;
           float sd = max(dot(vd, uSunDir), 0.0);
@@ -1011,11 +1051,23 @@ export function pointsMaterial(kind) {
   return new THREE.ShaderMaterial({
     uniforms: U, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
     vertexShader: /* glsl */`
-      attribute vec4 seed; uniform float uTime, uPx; uniform vec3 uCam; varying float vB;
+      attribute vec4 seed; uniform float uTime, uPx, uCampOn, uTentY; uniform vec4 uCampA, uCampB; uniform vec3 uCam; varying float vB;
       void main(){
         vec3 p = position;
         ${ff ? `
           p += vec3(sin(uTime*0.4*seed.x + seed.y*6.0)*0.6, sin(uTime*0.6*seed.y + seed.z*5.0)*0.3, cos(uTime*0.35*seed.z + seed.x*4.0)*0.6);
+          // (0.0.91) not through the tent: a point inside it (its narrowing shape, +20 cm) is moved out to the nearest wall
+          // or over the top
+          if (uCampOn > 0.5) {
+            vec2 d = p.xz - uCampA.xy, l = vec2(d.x * uCampB.x - d.y * uCampB.y, d.x * uCampB.y + d.y * uCampB.x);
+            float y = p.y - uTentY, u = clamp(y / 1.15, 0.0, 1.0), cc = pow(max(0.0, 1.0 - pow(u, 1.8)), 0.6);
+            vec2 hw = vec2(1.0, 0.75) * cc + 0.2;
+            if (y < 1.35 && abs(l.x) < hw.x && abs(l.y) < hw.y) {
+              float px = hw.x - abs(l.x), pz = hw.y - abs(l.y), py = 1.35 - y;
+              if (py < min(px, pz)) p.y = uTentY + 1.35; else if (px < pz) l.x = sign(l.x) * hw.x; else l.y = sign(l.y) * hw.y;
+              p.xz = uCampA.xy + vec2(l.x * uCampB.x + l.y * uCampB.y, -l.x * uCampB.y + l.y * uCampB.x);
+            }
+          }
           // slow glow: ~2-3 s lit with soft fade in/out, then a few seconds dark
           float ph = fract(uTime * (0.09 + seed.w * 0.06) + seed.x * 7.13);
           vB = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.26, 0.4, ph)) * (0.85 + 0.15 * sin(uTime * 3.0 + seed.y * 30.0));

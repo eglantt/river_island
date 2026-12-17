@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { rng } from './noise.js';
 import { flockWingGeo } from './gull.js';
-import { patch } from './shaders.js';
+import { patch, U } from './shaders.js';
 
 const V = THREE.Vector3;
 const _m = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
@@ -26,8 +26,25 @@ function wingTexture() {
 export function createFauna(world, Q, scene) {
   const R = rng(777), { H, islandE, flowerPts, reedPts, irx, irz, zc0, mz } = world;
   const group = new THREE.Group(); scene.add(group);
+  // (0.0.91) the tent (from the camp's uniforms: centre, turn, ground height; its shape narrows upward, 1.1 m high):
+  // butterflies pick no point in it and are pushed out of it if their way runs through
+  const tentLocal = (p, pad) => {
+    if (U.uCampOn.value < 0.5) return null;
+    const A = U.uCampA.value, B = U.uCampB.value, dx = p.x - A.x, dz = p.z - A.y;
+    const lx = dx * B.x - dz * B.y, lz = dx * B.y + dz * B.x, y = p.y - U.uTentY.value;
+    const u = Math.min(1, Math.max(0, y / 1.15)), cc = Math.pow(Math.max(0, 1 - Math.pow(u, 1.8)), 0.6), hx = 1.0 * cc + pad, hz = 0.75 * cc + pad, top = 1.15 + pad;
+    return (y < top && Math.abs(lx) < hx && Math.abs(lz) < hz) ? { lx, lz, y, hx, hz, top } : null;
+  };
+  const tentPush = (p, pad) => {
+    const t = tentLocal(p, pad); if (!t) return false;
+    const A = U.uCampA.value, B = U.uCampB.value; let { lx, lz } = t;
+    const px = t.hx - Math.abs(lx), pz = t.hz - Math.abs(lz), py = t.top - t.y;
+    if (py < Math.min(px, pz)) p.y = U.uTentY.value + t.top; else if (px < pz) lx = Math.sign(lx || 1) * t.hx; else lz = Math.sign(lz || 1) * t.hz;
+    p.x = A.x + lx * B.x + lz * B.y; p.z = A.y - lx * B.y + lz * B.x;
+    return true;
+  };
   const randAir = (lo, hi) => {
-    for (let t = 0; t < 60; t++) { const x = (R() * 2 - 1) * irx, z = zc0 + (R() * 2 - 1) * irz; if (islandE(x, z) < 0.9) return new V(x, H(x, z) + lo + R() * (hi - lo), z); }
+    for (let t = 0; t < 60; t++) { const x = (R() * 2 - 1) * irx, z = zc0 + (R() * 2 - 1) * irz; if (islandE(x, z) < 0.9) { const v = new V(x, H(x, z) + lo + R() * (hi - lo), z); if (!tentLocal(v, 0.3)) return v; } }
     return new V(0, 2, zc0);
   };
   // ---------- butterflies ----------
@@ -126,7 +143,8 @@ export function createFauna(world, Q, scene) {
   const tmpV = new V(), tmpW = new V();
   function pickB(b, pf) {
     b.flower = R() < pf && flowerPts.length > 0;
-    b.tgt.copy(b.flower ? flowerPts[Math.floor(R() * flowerPts.length)] : randAir(0.5, 2.2));
+    if (b.flower) { let f = null; for (let k = 0; k < 8 && !f; k++) { const q = flowerPts[Math.floor(R() * flowerPts.length)]; if (!tentLocal(q, 0.3)) f = q; } if (f) b.tgt.copy(f); else { b.flower = false; b.tgt.copy(randAir(0.5, 2.2)); } }
+    else b.tgt.copy(randAir(0.5, 2.2));
   }
   function setWing(mesh, idx, pos, yaw, pitch, side, flap, scale, offX = 0, width = 1) {
     _e.set(0, yaw, pitch, 'YZX'); _q.setFromEuler(_e);
@@ -154,6 +172,7 @@ export function createFauna(world, Q, scene) {
         tmpV.normalize().multiplyScalar(1.15).add(tmpW.set(Math.sin(t * 3.1 + b.ph) * 0.9, Math.sin(t * 4.3 + b.ph * 2) * 0.7, Math.cos(t * 2.7 + b.ph) * 0.9));
         b.v.lerp(tmpV, Math.min(1, dt * 3)); b.p.addScaledVector(b.v, dt);
         const g = H(b.p.x, b.p.z); if (b.p.y < Math.max(g, 0) + 0.12) b.p.y = Math.max(g, 0) + 0.12;
+        if (tentPush(b.p, 0.25)) b.v.multiplyScalar(0.5); // (0.0.91) round the tent, not through it
         flap = 0.1 + 1.2 * (0.5 + 0.5 * Math.sin(t * 15 + b.ph));
         if (d < 0.14) {
           if (b.flower && want) { b.rest = 2 + R() * 5; b.p.copy(b.tgt); }
