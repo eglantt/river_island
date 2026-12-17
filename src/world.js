@@ -1129,7 +1129,9 @@ export function buildWorld(seed, Q) {
     const rot = RR() * 6.283, cr = Math.cos(rot), sr = Math.sin(rot), sx = 1.05 + RR() * 0.25, sy = 0.62 + RR() * 0.22, sz = 0.85 + RR() * 0.2, kk = 0.12;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i);
-      v.multiplyScalar(1 + 0.26 * n3(v.x * 1.1, v.y * 1.1, v.z * 1.1) + 0.08 * n3(v.x * 2.7 + 9, v.y * 2.7, v.z * 2.7) + 0.022 * n3(v.x * 6.5, v.y * 6.5 + 4, v.z * 6.5));
+      // (0.0.88) simpler: one soft swell (+-8-10%, 1-2 lumps a stone), medium lumps +-3%, fine +-1%, and hardly any hollows
+      // (inward at most ~4%): an almost convex outline (0.0.86: +-26% / 8% made 'paws' with deep bays between them)
+      v.multiplyScalar(1 + Math.max(-0.04, 0.1 * n3(v.x * 0.7, v.y * 0.7, v.z * 0.7) + 0.03 * n3(v.x * 2.2 + 9, v.y * 2.2, v.z * 2.2) + 0.01 * n3(v.x * 6.5, v.y * 6.5 + 4, v.z * 6.5)));
       for (const [nn, d] of cuts) { const e = v.dot(nn) - d; if (e > -kk) v.addScaledVector(nn, -(e > kk ? e : (e + kk) * (e + kk) / (4 * kk))); }
       if (v.y > flat) v.y = flat + (v.y - flat) * 0.35;
       if (v.y < -0.45) v.y = -0.45 + (v.y + 0.45) * 0.3;
@@ -1389,6 +1391,7 @@ export function buildWorld(seed, Q) {
   {
     const g = bladeGeo(0.04, 4, C('#c3c865'), C('#3d6a26'), 0.1);
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'grass', 0.55, { GUST: '', NOFLIP: '', HIDECAMP: '' });
+    { g.computeBoundingBox(); const b = g.boundingBox; mat.defines.PITK = Math.max(-b.min.x, b.max.x, -b.min.z, b.max.z).toFixed(3); } // (0.0.88) hiding round the pit by the blade's edge
     const tint = new THREE.Color();
     meshes.grass = instanced(g, mat, Q.grass, (d) => {
       for (let t = 0; t < 12; t++) {

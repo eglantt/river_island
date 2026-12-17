@@ -219,6 +219,12 @@ export function createGrass2(world, Q, scene, P0 = {}) {
   // TBOOST (0.0.82): the torch x3.5 on the cards, as on the leaves
   const matC = grassMat({ key: 'grass2c', lod: lodC, defs: { G2C: '', CARD: '', TBOOST: '', TVERT: '' }, mat: { map: atlas.tex, alphaTest: 0.5, alphaToCoverage: !!Q.bloom && P.a2c > 0.5 } }, uni);
   const geoB = bladeGeo(0.04, 4, new THREE.Color('#c3c865'), new THREE.Color('#3d6a26'), 0.1), geoS = stemGeo(), geoC = cardGeo(P.planes >= 3 ? 3 : 2, P.trim), geoU = cupGeo(Math.round(P.cupPetals), P.cupTilt, P.cupSpread / 100 / 0.6, P.trim);
+  // (0.0.88) the half-width of each base shape, for hiding round the fire pit by the tuft's edge (HIDECAMP)
+  const halfW = (g) => { g.computeBoundingBox(); const b = g.boundingBox; return Math.max(-b.min.x, b.max.x, -b.min.z, b.max.z).toFixed(3); };
+  matB.defines.PITK = halfW(geoB); matC.defines.PITK = Math.max(+halfW(geoC), +halfW(geoU)).toFixed(3);
+  // (0.0.88) is (x, z) on a stone (its real shape)? cheap reach test first, the shape only near one
+  const onStone = (x, z, pad = 0) => rockReach.some(([a, b, rr]) => Math.hypot(a - x, b - z) < rr + pad) && stoneTop(x, z) > H(x, z) + 0.01;
+  const cardHalf = +Math.max(+halfW(geoC), +halfW(geoU));
 
   // ---- the fields: 0..1 over the island ----
   const fields = (x, z) => {
@@ -266,6 +272,7 @@ export function createGrass2(world, Q, scene, P0 = {}) {
       const nb = Math.max(1, Math.round(P.clump * (0.5 + R()))), rad = P.clumpR * (0.6 + R() * 0.8); clumps.push([x, z, rad]);
       for (let k = 0; k < nb; k++) {
         const a = R() * 6.283, rr = rad * Math.sqrt(R()), bx = x + Math.cos(a) * rr, bz = z + Math.sin(a) * rr;
+        if (onStone(bx, bz, 0.05)) continue; // (0.0.88) a blade of the clump's edge on a stone
         const lowB = R() < P.low, hs = (lowB ? 0.1 + R() * 0.12 : 0.24 + R() * 0.32) * F.tall * (1 - 0.35 * rr / Math.max(0.01, rad)) * (0.5 + 0.5 * sm(0.72, 1.25, F.rk));
         // leaning out of the clump's middle
         ax.set(-Math.sin(a), 0, Math.cos(a)); q.setFromAxisAngle(ax, (0.12 + 0.3 * rr / Math.max(0.01, rad)) * (0.6 + R() * 0.6));
@@ -296,7 +303,15 @@ export function createGrass2(world, Q, scene, P0 = {}) {
       const sz = P.cardSize * (0.5 + R() * 0.35), hs = (cell === 3 ? 0.16 : cell === 1 ? 0.55 : 0.4) * (0.75 + R() * 0.5) * (cell === 3 ? 1 : F.tall) * (0.5 + 0.5 * sm(0.72, 1.25, F.rk));
       ax.set(R() - 0.5, 0, R() - 0.5).normalize(); q.setFromAxisAngle(ax, R() * 0.15);
       dummy.quaternion.setFromAxisAngle(up, R() * 6.283).premultiply(q);
-      dummy.position.set(x, H(x, z) - 0.02, z); dummy.scale.set(sz, hs, sz); dummy.updateMatrix();
+      // (0.0.88) a card by a stone: its edge (8 points round it) must not lie on the stone; made smaller till it fits,
+      // dropped if not even at half size
+      let szF = sz;
+      if (rockReach.some(([a, b, rr]) => Math.hypot(a - x, b - z) < rr + sz * cardHalf + 0.05)) {
+        const hitsAt = (k) => { for (let j = 0; j < 8; j++) { const aa = j * 0.785, e = szF * cardHalf * k; if (onStone(x + Math.cos(aa) * e, z + Math.sin(aa) * e)) return true; } return false; };
+        while (szF > sz * 0.5 && hitsAt(1)) szF *= 0.85;
+        if (szF <= sz * 0.5 && hitsAt(1)) continue;
+      }
+      dummy.position.set(x, H(x, z) - 0.02, z); dummy.scale.set(szF, hs * (0.6 + 0.4 * szF / sz), szF); dummy.updateMatrix();
       const v = (0.85 + R() * 0.3) * 2.2; col.setRGB(v, v, v); if (cell !== 2) col.lerp(new THREE.Color(1.1 * v, 1.0 * v, 0.6 * v), F.dry * 0.5);
       // (a2) a cross or a cup: by chance in the given share, or by the place (tall and dry stand up as crosses, low
       // lush ones and clover spread as cups)

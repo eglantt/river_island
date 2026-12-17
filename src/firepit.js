@@ -102,13 +102,14 @@ export function firePitGeometry(o = {}) {
 
   { // crumbs in the gaps outside the ring (own hash: the random stream of the rest stays as it was)
     const hh = (k) => { const x = Math.sin(k * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
-    const cC = C('#26221f'), cA = C('#5c5852');
+    const cC = C('#3a3633'), cA = C('#6e6a64');
     for (let k = 0; k < ringA.length; k++) {
       const a0 = ringA[k], a1 = ringA[(k + 1) % ringA.length], am = a0 + ((((a1 - a0) % 6.2832) + 6.2832) % 6.2832) / 2, n = 2 + Math.floor(hh(k) * 2);
       for (let j = 0; j < n; j++) {
-        const a = am + (hh(k * 7 + j) - 0.5) * 0.12, r = ringR + 0.07 + hh(k * 13 + j) * 0.08, x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.007 + hh(k * 3 + j) * 0.012;
-        const g = new THREE.CircleGeometry(s, 5); g.rotateX(-Math.PI / 2); g.rotateY(hh(k + j) * 6); g.translate(x, gy(x, z) + 0.012, z);
-        const ash = hh(k * 5 + j * 11) < 0.5; add(g, (v, nn, cc) => { cc.copy(ash ? cA : cC); return 0; });
+        // (0.0.88) small grey lumps, 0.5-1 cm (were flat dark discs up to ~2 cm: they read as black holes)
+        const a = am + (hh(k * 7 + j) - 0.5) * 0.12, r = ringR + 0.07 + hh(k * 13 + j) * 0.08, x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.0025 + hh(k * 3 + j) * 0.0025;
+        const g = new THREE.IcosahedronGeometry(1, 0); g.scale(s * (1 + hh(k + j * 3)), s * 0.6, s * (0.8 + hh(j + k * 9) * 0.6)); g.rotateY(hh(k + j) * 6); g.translate(x, gy(x, z) + 0.008 + s * 0.3, z);
+        const ash = hh(k * 5 + j * 11) < 0.6; add(g, (v, nn, cc) => { cc.copy(ash ? cA : cC).multiplyScalar(0.85 + 0.3 * Math.max(0, nn.y)); return 0; });
       }
     }
   }

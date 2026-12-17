@@ -247,13 +247,20 @@ vec4 mvPosition = vec4(transformed, 1.0);
     vec2 d = o - uCampA.xy;
     vec2 l = vec2(d.x * uCampB.x - d.y * uCampB.y, d.x * uCampB.y + d.y * uCampB.x); // tent-local (x across, y along)
     bool inTent = abs(l.x) < uCampB.z + 0.12 && abs(l.y) < uCampB.w + 0.35;
+    // (0.0.88) by the tuft's edge, not its root: PITK is the half-width of the material's base shape, times the
+    // instance's width, plus a little for the lean of its top; a tuft whose edge would reach over the ring (+5 cm)
+    // is narrowed and lowered to keep it outside, and hidden if that would take more than half of it (0.0.87 went by
+    // the root alone: the wide cards of "realism" lay over the stones)
     float dP = length(o - uCampA.zw);
-    bool inPit = dP < uPit.x;
+    float ro = uPit.x - 0.06;
+    float fp = length(instanceMatrix[0].xyz) * float(PITK) + length(instanceMatrix[1].xyz) * 0.12;
+    float fk = clamp((dP - ro) / max(fp, 0.001), 0.0, 1.0);
+    bool inPit = dP < ro || fk < 0.5;
     if (inTent || inPit) mvPosition.y -= 5.0;
     else { // (0.0.87) trodden round the pit: half height at the stones, full by uPit.y
       vTrm = 1.0 - smoothstep(uPit.x, uPit.y, dP);
-      float oy = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).y;
-      mvPosition.y = oy + (mvPosition.y - oy) * (1.0 - 0.5 * vTrm);
+      vec3 o3 = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+      mvPosition.xyz = o3 + (mvPosition.xyz - o3) * vec3(fk, fk * (1.0 - 0.5 * vTrm), fk);
     }
   }
   #endif
@@ -487,7 +494,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     if (mat.defines.ROCK !== undefined) { sh.uniforms.uRockB = U.uRockB; sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', ROCKNRM); }
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
     if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined || mat.defines.TVERT !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
-    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\n#ifdef HIDECAMP\nvarying float vTrm;\nuniform vec2 uPit;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
+    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\n#ifdef HIDECAMP\nvarying float vTrm;\nuniform vec2 uPit;\n#ifndef PITK\n#define PITK 0.05\n#endif\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
     sh.fragmentShader = `#ifdef HIDECAMP\nvarying float vTrm;\n#endif\nuniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') + (mat.defines.ROCK !== undefined ? RNOISE : '') +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
