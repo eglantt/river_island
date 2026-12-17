@@ -217,7 +217,7 @@ export function createGrass2(world, Q, scene, P0 = {}) {
   const atlas = makeGrassAtlas(Q.atlas >= 512 ? 512 : 256);
   const matB = grassMat({ key: 'grass2', lod: lodB }, uni);
   // TBOOST (0.0.82): the torch x3.5 on the cards, as on the leaves
-  const matC = grassMat({ key: 'grass2c', lod: lodC, defs: { G2C: '', CARD: '', TBOOST: '' }, mat: { map: atlas.tex, alphaTest: 0.5, alphaToCoverage: !!Q.bloom && P.a2c > 0.5 } }, uni);
+  const matC = grassMat({ key: 'grass2c', lod: lodC, defs: { G2C: '', CARD: '', TBOOST: '', TVERT: '' }, mat: { map: atlas.tex, alphaTest: 0.5, alphaToCoverage: !!Q.bloom && P.a2c > 0.5 } }, uni);
   const geoB = bladeGeo(0.04, 4, new THREE.Color('#c3c865'), new THREE.Color('#3d6a26'), 0.1), geoS = stemGeo(), geoC = cardGeo(P.planes >= 3 ? 3 : 2, P.trim), geoU = cupGeo(Math.round(P.cupPetals), P.cupTilt, P.cupSpread / 100 / 0.6, P.trim);
 
   // ---- the fields: 0..1 over the island ----

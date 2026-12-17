@@ -149,7 +149,7 @@ export function createReeds2(world, Q, scene, P0 = {}) {
   }
   // ---- the cards: no thinning, no fading, by the distance or by the angle ----
   const cmat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, map: atlas.tex, alphaTest: 0.5, alphaToCoverage: !!Q.bloom }), 'reed', 0.8,
-    { GUST: '', NOFLIP: '', HIDECAMP: '', TBOOST: '' }); // TBOOST (0.0.82): the torch x3.5, as on the leaves (dark cards far off showed nothing)
+    { GUST: '', NOFLIP: '', HIDECAMP: '', TBOOST: '', TVERT: '' }); // TBOOST (0.0.82), TVERT (0.0.83): the torch x3.5, as on the leaves (dark cards far off showed nothing)
   { const ob = cmat.onBeforeCompile;
     cmat.onBeforeCompile = (sh) => {
       ob(sh);
@@ -171,11 +171,11 @@ export function createReeds2(world, Q, scene, P0 = {}) {
   cgeo.setAttribute('aCell', new THREE.InstancedBufferAttribute(cel, 1));
   inst(cgeo, cmat, cards, ([x, y, z, w, h, yaw]) => { dm.position.set(x, y, z); dm.rotation.set((R() - 0.5) * 0.06, yaw, (R() - 0.5) * 0.06); dm.scale.set(w, h, w); }, 1.2);
   // ---- 3D fans and flowering stems ----
-  const fmat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'reed', 0.8, { GUST: '', NOFLIP: '', HIDECAMP: '', TBOOST: '' });
+  const fmat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'reed', 0.8, { GUST: '', NOFLIP: '', HIDECAMP: '', TBOOST: '', TVERT: '' });
   fmat.customProgramCacheKey = () => 'typhaF';
   const fgeos = [fanGeo(11), fanGeo(23), fanGeo(37)];
   for (let v = 0; v < 3; v++) inst(fgeos[v], fmat, fans.filter((f) => f[5] === v), ([x, y, z, h, yaw]) => { dm.position.set(x, y, z); dm.rotation.set(0, yaw, 0); dm.scale.set(h, h, h); }, 1.0);
-  const smat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'reed', 0.4, { GUST: '', NOFLIP: '', HIDECAMP: '' });
+  const smat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'reed', 0.4, { GUST: '', NOFLIP: '', HIDECAMP: '', TVERT: '' });
   smat.customProgramCacheKey = () => 'typhaS';
   const sgeo = spikeGeo();
   inst(sgeo, smat, spikes, ([x, y, z, h]) => { dm.position.set(x, y, z); dm.rotation.set((R() - 0.5) * 0.06, R() * 6.283, (R() - 0.5) * 0.06); dm.scale.set(1, h, 1); }, 1.0);
