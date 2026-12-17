@@ -25,7 +25,7 @@ export const U = {
   uSnk: { value: Array.from({ length: 72 }, () => new THREE.Vector4(0, 0, -100, 0)) }, uSnB: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   uRip: { value: [new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0)] },
   uCam: { value: new THREE.Vector3() }, uMist: { value: 0 }, uFogCol: { value: new THREE.Color() },
-  uFF: { value: 0 }, uBolt: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampOn: { value: 0 }, uFireW: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampA: { value: new THREE.Vector4(0, 0, 999, 999) }, uCampB: { value: new THREE.Vector4(1, 0, 1, 1) }, uOpen: { value: 1 }, uRainbow: { value: 0 }, uHaze: { value: new THREE.Color() }, uMtnK: { value: new THREE.Vector3(1, 1, 1) }, uLee: { value: new THREE.Vector4(0, 0, 1, 0) }, uLeeS: { value: new THREE.Vector3(1, 1, 0) }, uSunOccM: { value: 1 }, uSunOcc: { value: 1 }, uMoonOcc: { value: 1 }, uFogNear: { value: 100 }, uFogFar: { value: 6000 }, uFogSky: { value: 0 }, uSkyFog: { value: new THREE.Color() }, uDust: { value: 0 }, uPx: { value: 1 }, uDepthBox: { value: new THREE.Vector4(-480, -240, 960, 480) },
+  uFF: { value: 0 }, uBolt: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampOn: { value: 0 }, uFireL: { value: new THREE.Vector4(0, 0, 0, 0) }, uFireC: { value: new THREE.Vector3(1, 0.6, 0.29) }, uTentA: { value: new THREE.Vector4(0, 0, 0, 0) }, uTentB: { value: new THREE.Vector2(1, 0) }, uFirePh: { value: 0 }, uFireW: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampA: { value: new THREE.Vector4(0, 0, 999, 999) }, uCampB: { value: new THREE.Vector4(1, 0, 1, 1) }, uOpen: { value: 1 }, uRainbow: { value: 0 }, uHaze: { value: new THREE.Color() }, uMtnK: { value: new THREE.Vector3(1, 1, 1) }, uLee: { value: new THREE.Vector4(0, 0, 1, 0) }, uLeeS: { value: new THREE.Vector3(1, 1, 0) }, uSunOccM: { value: 1 }, uSunOcc: { value: 1 }, uMoonOcc: { value: 1 }, uFogNear: { value: 100 }, uFogFar: { value: 6000 }, uFogSky: { value: 0 }, uSkyFog: { value: new THREE.Color() }, uDust: { value: 0 }, uPx: { value: 1 }, uDepthBox: { value: new THREE.Vector4(-480, -240, 960, 480) },
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
 };
 
@@ -196,8 +196,62 @@ mvPosition = viewMatrix * wpp;
 gl_Position = projectionMatrix * mvPosition;
 `;
 
+// (0.0.75) the campfire's light, computed in every patched material (it replaced the point light and the painted
+// ground glow: no edge, no stripes on the bumps, no blots in the tent). Two points of the flame, low and high (a soft
+// penumbra), intensity / d^1.25 with a smooth cut-off at 14 m, Lambert; thin blades and
+// leaves (FWRAP) are lit from both sides. The tent (uTentA: base centre, on; uTentB: cos, sin of its yaw) shadows it: a
+// path through its dome is blocked, a softer chord softens the edge; from inside, light gets in only through the door
+const FIRELIGHT = `
+#ifndef NOFIRE
+  if (uFireL.w > 0.001) {
+    vec3 fd_ = uFireL.xyz - vWp; float d_ = length(fd_);
+    if (d_ < 14.5) {
+      vec3 Nf = normalize(vWN) * (gl_FrontFacing ? 1.0 : -1.0);
+      float lit = 0.0;
+      for (int s_ = 0; s_ < 2; s_++) {
+        vec3 Lp = uFireL.xyz + vec3(0.0, s_ == 0 ? -0.3 : 0.35, 0.0);
+        vec3 L = Lp - vWp; float dl = max(length(L), 0.5); L /= dl;
+        float ndl = dot(Nf, L);
+        #ifdef FWRAP
+          ndl = 0.35 + 0.65 * abs(ndl);
+        #else
+          ndl = max(ndl, 0.0);
+        #endif
+        float w_ = clamp(1.0 - pow(dl / 14.0, 4.0), 0.0, 1.0);
+        float vis = 1.0;
+        if (uTentA.w > 0.5) {
+          // the tent's dome as an ellipsoid a little inside the canvas, in its own frame
+          vec3 A = vec3(0.95, 1.05, 0.71);
+          vec3 a0 = vWp - uTentA.xyz, a1 = Lp - uTentA.xyz;
+          vec3 pl = vec3(a0.x * uTentB.x - a0.z * uTentB.y, a0.y, a0.x * uTentB.y + a0.z * uTentB.x) / A;
+          vec3 ql = vec3(a1.x * uTentB.x - a1.z * uTentB.y, a1.y, a1.x * uTentB.y + a1.z * uTentB.x) / A;
+          vec3 dr = ql - pl; float qa = dot(dr, dr), qb = dot(pl, dr), qc = dot(pl, pl) - 1.0, disc = qb * qb - qa * qc;
+          if (disc > 0.0) {
+            float sq = sqrt(disc), t0 = (-qb - sq) / qa, t1 = (-qb + sq) / qa;
+            float ts = 0.1 / dl, ch = (min(t1, 1.0) - max(t0, ts)) * sqrt(qa);
+            float ym = (pl + dr * clamp((t0 + t1) * 0.5, 0.0, 1.0)).y;
+            float blk = smoothstep(0.0, 0.12, ch) * step(0.0, ym);
+            if (blk > 0.0) {
+              float pass_ = 0.0;
+              if (qc < 0.0 && t1 < 1.0) { // from inside: does the path leave through the door?
+                vec3 E = (pl + dr * t1) * A;
+                float e = (E.x / 0.6) * (E.x / 0.6) + ((E.y - 0.125) / 0.725) * ((E.y - 0.125) / 0.725);
+                pass_ = (1.0 - smoothstep(0.7, 1.0, e)) * step(0.125, E.y) * step(0.2, E.z);
+              }
+              vis = 1.0 - blk * (1.0 - pass_);
+            }
+          }
+        }
+        lit += ndl * w_ * w_ / pow(dl, 1.25) * vis * 0.5; // a gentler falloff than the old point light (d^1.6): it had the painted glow on top
+      }
+      outgoingLight += diffuseColor.rgb * uFireC * uFireL.w * lit * 0.31831;
+    }
+  }
+#endif
+`;
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
+  if (['grass', 'reed', 'flower', 'bankbush', 'forest', 'forestfol', 'leaf', 'leafI', 'foliage', 'bushfol', 'algae'].includes(key) || key.startsWith('imp')) mat.defines.FWRAP = '';
   if (WOPT.v2) {
     const inst = { grass: ['1.0', 'WKG'], reed: ['1.0', 'WKR'], flower: ['0.45', 'WKB'], bankbush: ['2.0', 'WKB'], forest: ['12.0', 'WKF'], forestfol: ['12.0', 'WKF'] }[key] || (key.startsWith('imp') ? ['14.4', 'WKF'] : null);
     if (['bark', 'barkT', 'leaf', 'foliage', 'bushfol'].includes(key)) Object.assign(mat.defines, { WIND2: '', TWA: '' });
@@ -205,14 +259,14 @@ export function patch(mat, key, amp = 0, defs = {}) {
     else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
   }
   mat.onBeforeCompile = (sh) => {
-    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK']) sh.uniforms[k] = U[k];
+    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
-    sh.fragmentShader = `uniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
+    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
         { vec3 fn = normalize(cross(dFdx(vWp), dFdy(vWp))); vec3 vd = normalize(cameraPosition - vWp); diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(fn, vd))); }
       #endif
@@ -339,7 +393,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
           outgoingLight *= 1.0 + uWP[2].y * vFl; // the pale underside flashes in the gusts
         #endif
       }
-      #include <opaque_fragment>`);
+      #include <opaque_fragment>`).replace(/#include <opaque_fragment>(?![\s\S]*#include <opaque_fragment>)/, FIRELIGHT + '#include <opaque_fragment>');
   };
   mat.customProgramCacheKey = () => key;
   return mat;

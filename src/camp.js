@@ -89,16 +89,16 @@ export function createCamp(world, Q, scene, coarse) {
   // split and round firewood as a teepee, charred where the fire is; every point sits on the visible ground. The coals
   // and the charred undersides (attribute glow) smoulder at night, flickering with the flames, and go out with the fire ----
   const fireG = new THREE.Group(); fireG.position.copy(fireP); group.add(fireG);
-  const PITGLOW = { value: 0 }, PITLIT = { value: 0 }; // PITLIT: on phones (no real light) the fire lights its own pit
+  const PITGLOW = { value: 0 };
   {
     const G = world.Hmesh || H, gy = (x, z) => G(fireP.x + x, fireP.z + z) - fireP.y;
     const { geo } = firePitGeometry({ seed: 777, gy });
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0);
     const pb = mat.onBeforeCompile;
     mat.onBeforeCompile = (sh, r) => {
-      pb(sh, r); sh.uniforms.uPitGlow = PITGLOW; sh.uniforms.uPitLit = PITLIT;
+      pb(sh, r); sh.uniforms.uPitGlow = PITGLOW;
       sh.vertexShader = 'attribute float glow;\nvarying float vGlow;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGlow = glow;');
-      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow, uPitLit;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow + vColor * vec3(1.0, 0.55, 0.25) * uPitLit;\n#include <dithering_fragment>');
+      sh.fragmentShader = 'varying float vGlow;\nuniform float uPitGlow;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', '  gl_FragColor.rgb += vec3(1.0, 0.34, 0.07) * vGlow * uPitGlow; \n#include <dithering_fragment>');
     };
     // (0.0.74) the pit casts no shadow (as the old one; in the evening sun the teepee laid a long dark smear on the grass
     // that the firelight could not lift) and wins against the ground when far away (its earth is only 2-3 cm up)
@@ -119,10 +119,10 @@ export function createCamp(world, Q, scene, coarse) {
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('seed', new THREE.Float32BufferAttribute(sd, 1)); g.setIndex(idx);
     const mat = new THREE.ShaderMaterial({
-      uniforms: Object.assign({}, FU, { uTime: U.uTime, tNoise: U.tNoise, uWind: U.uWind, uWindDir: U.uWindDir, uFireGust: U.uFireGust }),
+      uniforms: Object.assign({}, FU, { uTime: U.uTime, tNoise: U.tNoise, uWind: U.uWind, uWindDir: U.uWindDir, uFireGust: U.uFireGust, uFirePh: U.uFirePh }),
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
       vertexShader: /* glsl */`
-        attribute float seed; uniform float uFire, uWind, uTime, uFireGust; uniform vec2 uWindDir; varying vec2 vUv; varying float vSeed;
+        attribute float seed; uniform float uFire, uWind, uTime, uFireGust, uFirePh; uniform vec2 uWindDir; varying vec2 vUv; varying float vSeed;
         void main(){
           vUv = uv; vSeed = seed;
           // wind load: grows as the square of the wind, more in the gusts; in a storm the flames lie down to 55-65 deg,
@@ -131,7 +131,7 @@ export function createCamp(world, Q, scene, coarse) {
           vec3 p = position; p.y = 0.06 + (p.y - 0.06) * mix(0.3, 1.0, uFire) * (1.0 - 0.45 * min(L, 1.0));
           vec4 w = modelMatrix * vec4(p, 1.0);
           float k = uv.y * uv.y, fs = 1.0 + 2.0 * uWind;
-          w.xz += uWindDir * k * (0.12 + 1.1 * L) + vec2(sin(uTime * 7.0 * fs + seed * 9.0), cos(uTime * 6.0 * fs + seed * 5.0)) * k * (0.04 + 0.08 * L);
+          w.xz += uWindDir * k * (0.12 + 1.1 * L) + vec2(sin(uFirePh * 7.0 + seed * 9.0), cos(uFirePh * 6.0 + seed * 5.0)) * k * (0.04 + 0.08 * L);
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */`
@@ -209,26 +209,9 @@ export function createCamp(world, Q, scene, coarse) {
   const sparks = pts(coarse ? 12 : 26, 'spark'), smoke = pts(Q.smoke, 'smoke');
   group.add(sparks, smoke);
 
-  // ---- fire light: real point light on desktop, painted ground glow on phones ----
-  let light = null, glow = null;
-  const GU = { uGlow: { value: 0 } };
-  if (!coarse) { light = new THREE.PointLight('#ff9a4a', 0, 14, 1.6); light.position.copy(fireP).add(new THREE.Vector3(0, 0.7, 0)); group.add(light); }
-  // (0.0.74) the painted ground glow on every device again (on desktop at 35 %, with the point light; 0.0.73 had it on
-  // phones only). It hugs the visible ground (1 cm up, 0.33 m mesh) and fades out inside the pit's ring, so it never lies over the
-  // stones, the ash and the wood like a haze (it did in 0.0.72: 5 cm up on a 0.67 m mesh)
-  {
-    const n = 36, S = 12, pos = [], Gm = world.Hmesh || H;
-    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) { const x = fireP.x + (i / n - 0.5) * S, z = fireP.z + (j / n - 0.5) * S; pos.push(x, Math.max(Gm(x, z), 0) + 0.01, z); }
-    const idx = []; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * (n + 1) + i; idx.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2); }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-    glow = new THREE.Mesh(g, new THREE.ShaderMaterial({
-      uniforms: Object.assign({ uC: { value: fireP } }, GU), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-      vertexShader: 'varying vec3 vW; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }',
-      fragmentShader: 'uniform vec3 uC; uniform float uGlow; varying vec3 vW; void main(){ float d = length(vW.xz - uC.xz); float f = exp(-d*d*0.09) * smoothstep(0.55, 0.8, d) * uGlow; gl_FragColor = vec4(vec3(1.0,0.42,0.1)*f*0.35, 1.0); }',
-    }));
-    glow.renderOrder = 4; group.add(glow);
-  }
+  // ---- fire light (0.0.75): computed in the shaders of every patched material (shaders.js, FIRELIGHT) from U.uFireL /
+  // uFireC, with the tent's shadow (U.uTentA / uTentB); the point light and the painted ground glow are gone ----
+  let fph = 0; // the flicker's phase, accumulated: its speed follows the wind without jumps
 
   // ---- fire state ----
   let fire = 1, smokeAmt = 0.25, stormT = 0, out = false, relightT = 0, smolder = 0;
@@ -247,7 +230,9 @@ export function createCamp(world, Q, scene, coarse) {
     const sTarget = 0.22 + 0.7 * Math.min(1, e.rain / 0.75) * (fire > 0.05 || smolder > 0 ? 1 : 0.3) + 0.45 * smolder;
     smokeAmt += (sTarget - smokeAmt) * Math.min(1, dt * 0.3);
     const wk = 1 + 1.6 * U.uWind.value * U.uWind.value * (0.6 + 0.8 * U.uFireGust.value); // the wind fans and tears the flames
-    const flick = Math.max(0.35, 0.82 + (0.1 * Math.sin(t * 11.3 * (1 + U.uWind.value)) + 0.08 * Math.sin(t * 23.7 + 1.3) + 0.06 * Math.sin(t * 5.1)) * wk);
+    fph += Math.min(dt, 0.1) * 11.3 * (1 + U.uWind.value);
+    U.uFirePh.value += Math.min(dt, 0.1) * (1 + 2 * U.uWind.value); // the flames' sway: (0.0.75) phase accumulated, its speed follows the wind
+    const flick = Math.max(0.35, 0.82 + (0.1 * Math.sin(fph) + 0.08 * Math.sin(t * 23.7 + 1.3) + 0.06 * Math.sin(t * 5.1)) * wk);
     FU.uFire.value = fire; FU.uFlick.value = flick;
     SU.uSmoke.value = smokeAmt; SU.uSmokeDark.value = Math.min(1, e.rain * 0.5 + smolder * 0.4);
     emberMat.color.setRGB(1, 0.32, 0.06).multiplyScalar((0.25 + 0.75 * Math.max(fire, smolder * 0.35) * flick) * (0.8 + 0.35 * Math.sin(t * 1.7 + 2 * Math.sin(t * 0.6)))); // the coals pulse slowly
@@ -255,21 +240,19 @@ export function createCamp(world, Q, scene, coarse) {
     U.uFireW.value.set(fireP.x, fireP.y + 0.6, fireP.z, Math.max(fire * flick, smolder * 0.1) * e.night);
     // (0.0.74) by day the fire lights its surroundings at 20 % of the night (0.0.71: 25 %, 0.0.72: 7 %)
     const li = Math.max(fire * flick, smolder * 0.08) * (0.2 + 0.8 * e.night);
-    if (light) {
-      light.intensity = 5 * li;
+    {
       // a living flame: a flare lifts the light and makes it yellower, a lull drops it and makes it redder, so the shadows
       // of the tent and the stones in the firelight breathe
       const k = Math.max(-1, Math.min(1, (flick - 0.82) / 0.25));
-      light.position.set(fireP.x + 0.05 * Math.sin(t * 7.3), fireP.y + 0.7 + 0.12 * k, fireP.z + 0.05 * Math.cos(t * 6.1));
-      light.color.setRGB(1, 0.6 + 0.08 * k, 0.29 + 0.07 * k);
+      U.uFireL.value.set(fireP.x + 0.05 * Math.sin(t * 7.3), fireP.y + 0.7 + 0.12 * k, fireP.z + 0.05 * Math.cos(t * 6.1), 12 * li);
+      U.uFireC.value.set(1, 0.6 + 0.08 * k, 0.29 + 0.07 * k);
+      U.uTentA.value.set(tentP.x, tentP.y, tentP.z, 1); U.uTentB.value.set(Math.cos(yaw), Math.sin(yaw));
     }
-    GU.uGlow.value = li * (light ? 0.35 : 1);
     // the coals and charred wood smoulder: strong at night, faint by day, and dying slowly when the fire goes out
     PITGLOW.value = Math.max(fire * flick, smolder * 0.5) * (0.12 + 0.88 * e.night) * 1.5;
-    PITLIT.value = li * (light ? 0.45 : 0.9);
   }
-  function setVisible(v) { group.visible = v; if (!v) U.uFireW.value.w = 0; }
-  function dispose() { group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
+  function setVisible(v) { group.visible = v; if (!v) { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; } }
+  function dispose() { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
   return {
     update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85,
     get state() { return { fire, smoke: smokeAmt, out }; },
