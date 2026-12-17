@@ -746,19 +746,15 @@ export function waterMaterial() {
         if (uFlashP.w > 0.001) {
           vec3 Lh = uFlashP.xyz - vWp; float dh = length(Lh); Lh /= dh;
           float cone = smoothstep(uFlashD.w, uFlashC.w, dot(-Lh, uFlashD.xyz));
-          // (0.0.80) the spot: the torch's falloff (uFlashK, as the light itself). The glints: a glint is the lens seen in a
-          // facet of a ripple, its brightness hardly depends on the distance; further out the facets turned to the eye are
-          // smaller and rarer (a wider, dimmer lobe, broken into sparse points), so the beam's path on the water does not
-          // go empty (0.0.79: they faded as 1/d^2 with the spot)
+          // (0.0.80) the spot: the torch's falloff (uFlashK, as the light itself). The glints: the lens seen in the ripples
+          // (near only: further out the beam grazes the water and no ripple faces the eye); their brightness hardly drops
+          // with the distance (dG). (0.0.81) the sparse sparkle points along the beam of 0.0.80 are gone: drawn from the
+          // tiled noise texture they made a regular grid
           float dK = uFlashK.y / (1.0 + pow(dh, uFlashK.x));
           float rl = max(dot(R, Lh), 0.0);
           float gh = pow(rl, 160.0) * 6.0 + pow(rl, 18.0) * 0.25;
-          // further out the smooth normal never faces the eye (the beam grazes the water), but the steep little ripples
-          // do here and there: sparse twinkling points along the beam, more with more ripple (sp)
-          float far = smoothstep(3.0, 12.0, dh), rip = clamp(length(nxy) * 4.0, 0.25, 1.0);
-          float sp = smoothstep(0.78, 0.9, texture2D(tNoise, vWp.xz * 0.9 + vec2(uTime * 0.05, -uTime * 0.035)).r * texture2D(tNoise, vWp.xz * 1.45 - vec2(uTime * 0.03, uTime * 0.05)).g * 1.8);
           float dG = 0.138 * pow(2.5 / max(dh, 2.5), 0.5);
-          col += uFlashC.rgb * uFlashP.w * cone * ((gh * 0.8 + sp * far * rip * 2.0) * dG + 0.007 * (0.5 + 0.5 * max(dot(N, Lh), 0.0)) * (1.0 - fres) * dK);
+          col += uFlashC.rgb * uFlashP.w * cone * (gh * 0.8 * dG + 0.007 * (0.5 + 0.5 * max(dot(N, Lh), 0.0)) * (1.0 - fres) * dK);
           // (0.0.80) the shallows in the spot: the water turns clearer there, the lit bottom shows through (below)
           fSpot = clamp(uFlashP.w * cone * dK * 8.0, 0.0, 1.0) * (1.0 - smoothstep(0.25, 1.1, depth));
         }
