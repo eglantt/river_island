@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { rng } from './noise.js';
 import { flockWingGeo } from './gull.js';
+import { patch } from './shaders.js';
 
 const V = THREE.Vector3;
 const _m = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
@@ -65,6 +66,10 @@ export function createFauna(world, Q, scene) {
   const NBird = 14;
   const bg = flockWingGeo();
   const birdMat = new THREE.MeshBasicMaterial({ color: '#25242a', side: THREE.DoubleSide });
+  // (0.0.80) bats get a lit material (the torch from either side, the wing lit through a little warm; the campfire): a
+  // grey-brown membrane that shows in the beam, a dark silhouette elsewhere. The day birds keep the flat one (shapes
+  // against the sky)
+  const batMat = patch(new THREE.MeshLambertMaterial({ color: '#3a3029', side: THREE.DoubleSide }), 'bat', 0, { BAT: '' });
   const birds = new THREE.InstancedMesh(bg, birdMat, NBird * 2); birds.frustumCulled = false; group.add(birds);
   // (the gulls themselves live in gulls.js)
   const bd = Array.from({ length: NBird }, (_, i) => ({ off: new V((R() - 0.5) * 26, (R() - 0.5) * 8, (R() - 0.5) * 26), ph: R() * 10, p: new V(), prev: new V() }));
@@ -192,7 +197,7 @@ export function createFauna(world, Q, scene) {
     // birds by day, bats at night
     const bats = env.bats > env.birds;
     const act = bats ? env.bats : env.birds, nAct = Math.round((bats ? 6 : NBird) * act);
-    birdMat.color.set(bats ? '#141018' : '#26252b');
+    birdMat.color.set('#26252b'); birds.material = bats ? batMat : birdMat;
     for (let i = 0; i < NBird; i++) {
       const b = bd[i]; b.prev.copy(b.p);
       let flap, sc;

@@ -25,7 +25,7 @@ export const U = {
   uSnk: { value: Array.from({ length: 72 }, () => new THREE.Vector4(0, 0, -100, 0)) }, uSnB: { value: Array.from({ length: 3 }, () => new THREE.Vector4(0, 0, 0, 0)) },
   uRip: { value: [new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0), new THREE.Vector4(0, 0, -99, 0)] },
   uCam: { value: new THREE.Vector3() }, uMist: { value: 0 }, uFogCol: { value: new THREE.Color() },
-  uFF: { value: 0 }, uBolt: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampOn: { value: 0 }, uFireL: { value: new THREE.Vector4(0, 0, 0, 0) }, uFireC: { value: new THREE.Vector3(1, 0.6, 0.29) }, uTentA: { value: new THREE.Vector4(0, 0, 0, 0) }, uTentB: { value: new THREE.Vector2(1, 0) }, uFirePh: { value: 0 }, uFireW: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashP: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashD: { value: new THREE.Vector4(0, -1, 0, 0.9) }, uFlashC: { value: new THREE.Vector4(1, 1, 1, 0.95) }, uCampA: { value: new THREE.Vector4(0, 0, 999, 999) }, uCampB: { value: new THREE.Vector4(1, 0, 1, 1) }, uOpen: { value: 1 }, uRainbow: { value: 0 }, uHaze: { value: new THREE.Color() }, uMtnK: { value: new THREE.Vector3(1, 1, 1) }, uLee: { value: new THREE.Vector4(0, 0, 1, 0) }, uLeeS: { value: new THREE.Vector3(1, 1, 0) }, uSunOccM: { value: 1 }, uSunOcc: { value: 1 }, uMoonOcc: { value: 1 }, uFogNear: { value: 100 }, uFogFar: { value: 6000 }, uFogSky: { value: 0 }, uSkyFog: { value: new THREE.Color() }, uDust: { value: 0 }, uPx: { value: 1 }, uDepthBox: { value: new THREE.Vector4(-480, -240, 960, 480) },
+  uFF: { value: 0 }, uBolt: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampOn: { value: 0 }, uFireL: { value: new THREE.Vector4(0, 0, 0, 0) }, uFireC: { value: new THREE.Vector3(1, 0.6, 0.29) }, uTentA: { value: new THREE.Vector4(0, 0, 0, 0) }, uTentB: { value: new THREE.Vector2(1, 0) }, uFirePh: { value: 0 }, uFireW: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashP: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashD: { value: new THREE.Vector4(0, -1, 0, 0.9) }, uFlashC: { value: new THREE.Vector4(1, 1, 1, 0.95) }, uFlashK: { value: new THREE.Vector2(2, 1) }, uCampA: { value: new THREE.Vector4(0, 0, 999, 999) }, uCampB: { value: new THREE.Vector4(1, 0, 1, 1) }, uOpen: { value: 1 }, uRainbow: { value: 0 }, uHaze: { value: new THREE.Color() }, uMtnK: { value: new THREE.Vector3(1, 1, 1) }, uLee: { value: new THREE.Vector4(0, 0, 1, 0) }, uLeeS: { value: new THREE.Vector3(1, 1, 0) }, uSunOccM: { value: 1 }, uSunOcc: { value: 1 }, uMoonOcc: { value: 1 }, uFogNear: { value: 100 }, uFogFar: { value: 6000 }, uFogSky: { value: 0 }, uSkyFog: { value: new THREE.Color() }, uDust: { value: 0 }, uPx: { value: 1 }, uDepthBox: { value: new THREE.Vector4(-480, -240, 960, 480) },
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
 };
 
@@ -287,6 +287,23 @@ const SPOT2 = (() => {
       RE_Direct( directLight, geometryPosition, nS_, geometryViewDir, geometryClearcoatNormal, material, rS_ );
       tSpot_ += rS_.directDiffuse;
     #else
+      #ifdef TBOOST
+        directLight.color *= 3.5;
+      #endif
+      #ifdef TGRASS
+        // (0.0.80) far off the beam grazes the ground (~3 deg at 30 m) and flat ground gets ~5% of it; where the ground is
+        // grass (greenish, above the water) the blades stand up and catch it: at least ~0.45 of it, as on a standing blade.
+        // Bare earth, sand and stones keep the true incidence
+        {
+          float nl_ = dot(geometryNormal, directLight.direction);
+          float gr_ = smoothstep(0.0, 0.04, diffuseColor.g - max(diffuseColor.r, diffuseColor.b)) * smoothstep(0.2, 0.6, vWp.y);
+          if (nl_ > 0.0) directLight.color *= mix(1.0, max(1.0, 0.45 / max(nl_, 0.01)), gr_);
+        }
+      #endif
+      #ifdef BAT
+        // (0.0.80) bats: the thin wing membrane, lit through from behind, glows a little warm
+        if (dot(geometryNormal, directLight.direction) < 0.0) directLight.color *= vec3(1.25, 0.85, 0.6);
+      #endif
       RE_Direct( directLight, geometryPosition, nS_, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
     #endif
     }`);
@@ -295,6 +312,10 @@ const SPOT2 = (() => {
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
   if (['grass', 'reed', 'flower', 'bankbush', 'forest', 'forestfol', 'leaf', 'leafI', 'foliage', 'bushfol', 'algae'].includes(key) || key.startsWith('imp')) mat.defines.FWRAP = '';
+  // (0.0.80) the torch: the bank forest, its distant cards and the bank bushes get the same x3.5 as the island's leaves
+  // (TBOOST); grassy ground takes the torch as standing blades would (TGRASS: see SPOT2)
+  if (['forest', 'forestfol', 'bankbush'].includes(key) || key.startsWith('imp')) mat.defines.TBOOST = '';
+  if (key === 'terrain') mat.defines.TGRASS = '';
   if (WOPT.v2) {
     const inst = { grass: ['1.0', 'WKG'], reed: ['1.0', 'WKR'], flower: ['0.45', 'WKB'], bankbush: ['2.0', 'WKB'], forest: ['12.0', 'WKF'], forestfol: ['12.0', 'WKF'] }[key] || (key.startsWith('imp') ? ['14.4', 'WKF'] : null);
     if (['bark', 'barkT', 'leaf', 'foliage', 'bushfol'].includes(key)) Object.assign(mat.defines, { WIND2: '', TWA: '' });
@@ -307,7 +328,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
-    if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
+    if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
     sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
@@ -574,7 +595,7 @@ export function waterMaterial() {
       #include <fog_pars_fragment>
       uniform sampler2D tNoise, tWaterN, tDepth, tHzn; uniform vec2 uCloudOff, uWindDir; uniform float uCover, uDark, uSunVis, uTime, uRain, uWind, uMoonVis, uFlash, uNight, uSunOcc, uMoonOcc; uniform vec4 uPhB, uPhC;
       uniform vec3 uSunDir, uMoonDir, uZen, uHor, uGlow, uSunCol, uCloudLit, uCloudDark, uAmb, uCam, uSkyFog, uMtnK; uniform float uFogSky; uniform vec4 uLee; uniform vec3 uLeeS;
-      uniform vec4 uFireW, uFlashP, uFlashD, uFlashC; uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
+      uniform vec4 uFireW, uFlashP, uFlashD, uFlashC; uniform vec2 uFlashK; uniform vec4 uRip[4]; uniform vec4 uDuck[6]; uniform vec4 uBirdW[9]; uniform vec4 uSnk[72]; uniform vec4 uSnB[3]; uniform vec4 uDepthBox, uRiver, uBolt;
       varying vec3 vWp;
       ${CLOUD}${SKYFN}
       float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -721,11 +742,25 @@ export function waterMaterial() {
         // (flashlight) a hand torch on the water: a glint of its lens on the waves, and its spot on the surface (the light
         // the water scatters back); uFlashP: position, strength (0: off); uFlashD: direction, cos of the outer edge;
         // uFlashC: colour, cos of the inner edge
+        float fSpot = 0.0;
         if (uFlashP.w > 0.001) {
           vec3 Lh = uFlashP.xyz - vWp; float dh = length(Lh); Lh /= dh;
           float cone = smoothstep(uFlashD.w, uFlashC.w, dot(-Lh, uFlashD.xyz));
-          float gh = pow(max(dot(R, Lh), 0.0), 160.0) * 6.0 + pow(max(dot(R, Lh), 0.0), 18.0) * 0.25;
-          col += uFlashC.rgb * uFlashP.w * cone / (1.0 + dh * dh) * (gh * 0.8 + 0.007 * (0.5 + 0.5 * max(dot(N, Lh), 0.0)) * (1.0 - fres));
+          // (0.0.80) the spot: the torch's falloff (uFlashK, as the light itself). The glints: a glint is the lens seen in a
+          // facet of a ripple, its brightness hardly depends on the distance; further out the facets turned to the eye are
+          // smaller and rarer (a wider, dimmer lobe, broken into sparse points), so the beam's path on the water does not
+          // go empty (0.0.79: they faded as 1/d^2 with the spot)
+          float dK = uFlashK.y / (1.0 + pow(dh, uFlashK.x));
+          float rl = max(dot(R, Lh), 0.0);
+          float gh = pow(rl, 160.0) * 6.0 + pow(rl, 18.0) * 0.25;
+          // further out the smooth normal never faces the eye (the beam grazes the water), but the steep little ripples
+          // do here and there: sparse twinkling points along the beam, more with more ripple (sp)
+          float far = smoothstep(3.0, 12.0, dh), rip = clamp(length(nxy) * 4.0, 0.25, 1.0);
+          float sp = smoothstep(0.78, 0.9, texture2D(tNoise, vWp.xz * 0.9 + vec2(uTime * 0.05, -uTime * 0.035)).r * texture2D(tNoise, vWp.xz * 1.45 - vec2(uTime * 0.03, uTime * 0.05)).g * 1.8);
+          float dG = 0.138 * pow(2.5 / max(dh, 2.5), 0.5);
+          col += uFlashC.rgb * uFlashP.w * cone * ((gh * 0.8 + sp * far * rip * 2.0) * dG + 0.007 * (0.5 + 0.5 * max(dot(N, Lh), 0.0)) * (1.0 - fres) * dK);
+          // (0.0.80) the shallows in the spot: the water turns clearer there, the lit bottom shows through (below)
+          fSpot = clamp(uFlashP.w * cone * dK * 8.0, 0.0, 1.0) * (1.0 - smoothstep(0.25, 1.1, depth));
         }
         // (0.0.74) the campfire on the water at night: a trembling orange path towards the eye, on the real waves; weaker
         // with distance from the fire, none by day (uFireW: fire position, strength)
@@ -743,6 +778,7 @@ export function waterMaterial() {
         float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
+        alpha = mix(alpha, alpha * 0.35, fSpot);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
         // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
         // surface itself (ripples, glints, sky) is left as it is
@@ -776,7 +812,7 @@ export function rainMaterial() {
     uniforms: U, transparent: true, depthWrite: false, fog: false,
     vertexShader: /* glsl */`
       attribute vec3 seed; attribute float tip;
-      uniform float uTime, uWind, uRain; uniform vec2 uWindDir; uniform vec3 uCam; uniform vec4 uFlashP, uFlashD;
+      uniform float uTime, uWind, uRain; uniform vec2 uWindDir, uFlashK; uniform vec3 uCam; uniform vec4 uFlashP, uFlashD;
       varying float vA; varying float vB;
       void main(){
         vec3 box = vec3(36.0, 22.0, 36.0);
@@ -790,7 +826,7 @@ export function rainMaterial() {
         vA = (1.0 - tip*0.7) * smoothstep(box.y, box.y - 3.0, y);
         // (0.0.78) a drop in the torch's beam glitters, the more the nearer
         vB = 0.0;
-        if (uFlashP.w > 0.001) { vec3 lf = p - uFlashP.xyz; float df = length(lf); vB = smoothstep(uFlashD.w, mix(uFlashD.w, 1.0, 0.5), dot(lf / df, uFlashD.xyz)) * uFlashP.w * 6.0 / (1.0 + df * df * 0.25) * (0.6 + 0.8 * fract(seed.x * 91.7 + seed.z * 13.3)); }
+        if (uFlashP.w > 0.001) { vec3 lf = p - uFlashP.xyz; float df = length(lf); vB = smoothstep(uFlashD.w, mix(uFlashD.w, 1.0, 0.5), dot(lf / df, uFlashD.xyz)) * uFlashP.w * 6.0 * (1.0 + pow(1.25, uFlashK.x)) / 2.5625 / (1.0 + pow(df * 0.5, uFlashK.x)) * (0.6 + 0.8 * fract(seed.x * 91.7 + seed.z * 13.3)); }
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */`
