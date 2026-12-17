@@ -114,9 +114,7 @@ const ROCKCOL = /* glsl */`
       c *= mix(1.0, 0.86 + 0.28 * rN3(vWp * 160.0), fD);
       c *= mix(1.0, 0.94 + 0.12 * rN3(vWp * 22.0), fG);
     #endif
-    // thin cracks: where a slow noise crosses its middle, only in some places
-    float cr = abs(rN3(vWp * 1.6 + 3.0) - 0.5), crm = smoothstep(0.58, 0.72, rN3(vWp * 0.9 + 11.0));
-    c *= 1.0 - (1.0 - smoothstep(0.005, 0.018 + px * 3.0, cr)) * crm * 0.6;
+    // (0.0.90) the dark 'cracks' of 0.0.86 are gone: long smooth winding lines, like worm tracks
     // (0.0.87) lichen: separate round colonies 2-10 cm, one per cell (two sizes of cell), lobed edge, a paler rim, thin
     // (the grain shows through); in clusters, more on the tops and the south (+z) faces, little on the sides, none
     // underneath; grey-green and pale yellow-green, now and then a small orange one. Far off: a faint average tint

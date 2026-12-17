@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.89 alpha';
+const VERSION = '0.0.90 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -424,14 +424,18 @@ function updateEnv(dt) {
   world.meshes.rain.visible = W.rain > 0.02;
   world.meshes.rain.geometry.setDrawRange(0, Math.floor(Q.rain * 2 * clamp(W.rain, 0, 1)));
   world.meshes.mist.visible = U.uMist.value > 0.02;
-  world.meshes.ff.visible = U.uFF.value > 0.01; world.meshes.dust.visible = U.uDust.value > 0.02;
+  world.meshes.ff.visible = U.uFF.value * (1 - sm(0.2, 0.6, U.uMist.value)) > 0.01; world.meshes.dust.visible = U.uDust.value > 0.02;
   // rainbow: after rain, sun low behind the viewer
   const rbT = (U.uWet.value > 0.25 && W.rain < 0.08 && W.cover < 0.8 && el > 2 && el < 40 && sOcc > 0.5) ? Math.min(1, (U.uWet.value - 0.25) * 2) : 0;
   U.uRainbow.value += (rbT - U.uRainbow.value) * Math.min(1, dt * 0.3);
   U.uOpen.value += (sm(4, 14, el) - U.uOpen.value) * Math.min(1, dt * 0.05);
+  // (0.0.90) no butterflies, dragonflies, fireflies or bats in fog (the "fog" weather and the dawn mist), fading out and back
+  // in as it comes and goes, as with the rain (dry)
+  const clearAir = 1 - sm(0.2, 0.6, U.uMist.value);
+  U.uFF.value *= clearAir;
   env = { el, night, day, sunInt, dry, h,
-    bfly: sm(7, 18, el) * dry * (1 - dk * 0.7), dfly: sm(1, 10, el) * dry, birds: sm(-3, 5, el) * (1 - sm(0.4, 0.8, W.rain)),
-    bats: sm(-5, -10, el) * dry, fish: 1 - W.storm * 0.9 };
+    bfly: sm(7, 18, el) * dry * (1 - dk * 0.7) * clearAir, dfly: sm(1, 10, el) * dry * clearAir, birds: sm(-3, 5, el) * (1 - sm(0.4, 0.8, W.rain)),
+    bats: sm(-5, -10, el) * dry * clearAir, fish: 1 - W.storm * 0.9 };
 }
 
 function lightning(dt) {
