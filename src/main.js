@@ -21,7 +21,7 @@ import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 import { createFlashlight } from './flashlight.js';
 
-const VERSION = '0.0.78 alpha';
+const VERSION = '0.0.79 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));

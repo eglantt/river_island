@@ -1,5 +1,5 @@
-// Offline cache for the island scene (version 0.0.78)
-const CACHE = 'island-0.0.78';
+// Offline cache for the island scene (version 0.0.79)
+const CACHE = 'island-0.0.79';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 // (0.0.77) a new version's offline copy is fetched past the browser's cache (cache: 'reload')
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())); });

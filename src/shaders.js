@@ -273,9 +273,24 @@ const FIRELIGHT = `
 // it (a thin leaf lets light through); 0.0.77's demo showed the cards turned away from it as black leaves in mid-air.
 // Only inside the spot-light loop: the sun and the moon light them as before
 const SPOT2 = (() => {
-  const c = THREE.ShaderChunk.lights_fragment_begin, i = c.indexOf('#if ( NUM_SPOT_LIGHTS > 0 )'), j = c.indexOf('#endif', c.indexOf('RE_Direct', i));
-  const part = c.slice(i, j).replace('RE_Direct( directLight, geometryPosition, geometryNormal,', 'RE_Direct( directLight, geometryPosition, (dot(geometryNormal, directLight.direction) < 0.0 ? -geometryNormal : geometryNormal),');
-  return c.slice(0, i) + part + c.slice(j);
+  const c = THREE.ShaderChunk.lights_fragment_begin, i = c.indexOf('#if ( NUM_SPOT_LIGHTS > 0 )'), j = c.indexOf('#pragma unroll_loop_end', i);
+  const re = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
+  if (c.slice(i, j).indexOf(re) < 0) throw new Error('SPOT2: three.js lights chunk changed');
+  // (0.0.79) tree leaves (LEAFI): their own colours are dark (~0.1, fine in the sun), so the torch barely showed on
+  // them. In the beam only: x3.5 (a thin leaf glows under a torch), lit through from behind a little yellower; and the
+  // torch's share is kept apart (tSpot_) and added after the leaves' night floor, which used to swallow it
+  const part = c.slice(i, j).replace(re, `{ vec3 nS_ = dot(geometryNormal, directLight.direction) < 0.0 ? -geometryNormal : geometryNormal;
+    #ifdef LEAFI
+      bool thru_ = dot(geometryNormal, directLight.direction) < 0.0; // light from the far side of the leaf
+      directLight.color *= 3.5 * (thru_ ? vec3(1.1, 1.2, 0.75) : vec3(1.0));
+      ReflectedLight rS_ = ReflectedLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+      RE_Direct( directLight, geometryPosition, nS_, geometryViewDir, geometryClearcoatNormal, material, rS_ );
+      tSpot_ += rS_.directDiffuse;
+    #else
+      RE_Direct( directLight, geometryPosition, nS_, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+    #endif
+    }`);
+  return 'vec3 tSpot_ = vec3(0.0);\n' + c.slice(0, i) + part + c.slice(j);
 })();
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
@@ -409,6 +424,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
         #endif
         #ifdef LEAFI
           outgoingLight = max(outgoingLight, diffuseColor.rgb * (uAmb * 1.15 + uSunCol * uSunVis * uSunOcc * 0.3)); // underside never goes black
+          outgoingLight += tSpot_; // (0.0.79) the torch on top of the floor
         #endif
         #ifdef GUST
           #ifdef WIND2
