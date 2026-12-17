@@ -29,6 +29,7 @@ export const U = {
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
   // (0.0.85) ground fog (see HFOG): x density at the water (1/m), y height scale (m), z water level, w clumps (0 on low);
   // uHFS: sun direction, forward glow; uHFW: xy clumps' drift (noise units)
+  uRockB: { value: 0.04 }, // (0.0.86) stone relief depth (m)
   uHF: { value: new THREE.Vector4(0, 0.9, 0, 1) }, uHFS: { value: new THREE.Vector4(0, 1, 0, 0) }, uHFW: { value: new THREE.Vector2() },
 };
 
@@ -81,6 +82,65 @@ THREE.ShaderChunk.fog_pars_fragment = THREE.ShaderChunk.fog_pars_fragment.replac
 THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(/#endif\s*$/, `\t{ vec3 d_ = vFogWP - cameraPosition; float a_ = hfAmt(vFogWP, cameraPosition); if (a_ > 0.0) gl_FragColor.rgb = mix(gl_FragColor.rgb, hfCol(fogColor, normalize(d_)), a_); }\n#endif\n`);
 if (!THREE.ShaderChunk.fog_fragment.includes('hfAmt') || !THREE.ShaderChunk.fog_pars_fragment.includes('vFogWP')) console.error('HFOG: fog chunks not patched');
 
+// ---------- (0.0.86) stone surface (ROCK) ----------
+// all from a 3D value noise at the world position, no pictures: grain of the granite (dark mica and light quartz
+// specks), slow mottling, a few thin cracks, lichen and rust spots, moss on the tops and the north (-z) faces; a fine
+// relief (bump) that catches the light. Finer layers fade out with distance (no shimmer)
+const RNOISE = /* glsl */`
+uniform float uRockB;
+float rH3(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x + p.y + p.z)); }
+float rSpeck(vec3 p, float th){ vec3 i = floor(p), f = fract(p); float h = rH3(i);
+  vec3 o = vec3(rH3(i + 11.1), rH3(i + 23.7), rH3(i + 5.3)) * 0.4 + 0.3; float r = 0.2 + 0.18 * rH3(i + 41.0);
+  return step(th, h) * (1.0 - smoothstep(r * 0.6, r, length(f - o))); }
+float rN3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(mix(rH3(i), rH3(i + vec3(1,0,0)), f.x), mix(rH3(i + vec3(0,1,0)), rH3(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(rH3(i + vec3(0,0,1)), rH3(i + vec3(1,0,1)), f.x), mix(rH3(i + vec3(0,1,1)), rH3(i + vec3(1,1,1)), f.x), f.y), f.z); }
+`;
+const ROCKCOL = /* glsl */`
+  #ifdef ROCK
+  {
+    float px = length(fwidth(vWp));
+    float fG = 1.0 - smoothstep(0.004, 0.012, px);
+    float mot = rN3(vWp * 2.2) * 0.6 + rN3(vWp * 7.0 + 2.0) * 0.4;
+    vec3 c = diffuseColor.rgb * (0.8 + 0.4 * mot);
+    #ifndef ROCKLO
+      // grains: round specks, one per small cell (~1 cm), each cell dark (mica), light (quartz) or neither; far off the
+      // average shade instead (no shimmer)
+      float fD = 1.0 - smoothstep(0.003, 0.009, px), fL = 1.0 - smoothstep(0.004, 0.012, px);
+      float sd = max(rSpeck(vWp * 48.0, 0.45), rSpeck(vWp * 80.0 + 9.2, 0.5)), sl = rSpeck(vWp * 38.0 + 3.7, 0.4);
+      c *= mix(1.0 - 0.22, 1.0 - 0.55 * sd, fD);
+      c = mix(c, min(c * 1.45 + 0.03, vec3(1.0)), mix(0.25, sl, fL) * 0.5);
+      c *= mix(1.0, 0.86 + 0.28 * rN3(vWp * 160.0), fD);
+      c *= mix(1.0, 0.94 + 0.12 * rN3(vWp * 22.0), fG);
+    #endif
+    // thin cracks: where a slow noise crosses its middle, only in some places
+    float cr = abs(rN3(vWp * 1.6 + 3.0) - 0.5), crm = smoothstep(0.58, 0.72, rN3(vWp * 0.9 + 11.0));
+    c *= 1.0 - (1.0 - smoothstep(0.005, 0.018 + px * 3.0, cr)) * crm * 0.6;
+    // lichen (pale grey-yellow, spotty edge), rust
+    float li = rN3(vWp * 3.3 + 21.0) * 0.7 + rN3(vWp * 15.0) * 0.3;
+    c = mix(c, vec3(0.42, 0.41, 0.3) * (0.85 + 0.3 * rN3(vWp * 30.0)), smoothstep(0.68, 0.71, li) * 0.7);
+    c = mix(c, vec3(0.36, 0.2, 0.09), smoothstep(0.74, 0.8, rN3(vWp * 4.1 + 40.0)) * 0.35);
+    // moss on the tops and the north faces
+    vec3 wn = normalize(vWN);
+    float mo = smoothstep(0.62, 0.95, wn.y + max(-wn.z, 0.0) * 0.45 + (rN3(vWp * 2.5 + 5.0) - 0.5) * 0.7) * smoothstep(0.6, 0.76, rN3(vWp * 1.2 + 9.0) * 0.75 + rN3(vWp * 6.0) * 0.25);
+    c = mix(c, vec3(0.12, 0.19, 0.05) * (0.75 + 0.5 * rN3(vWp * 24.0)), mo * 0.8);
+    diffuseColor.rgb = c;
+  }
+  #endif
+`;
+const ROCKNRM = /* glsl */`
+  #include <normal_fragment_maps>
+  #if defined(ROCK) && !defined(ROCKLO)
+  { // fine relief: a height field from the noise, turned into a tilt of the normal (as three's bump map does)
+    float px = length(fwidth(vWp)); float fF = 1.0 - smoothstep(0.005, 0.015, px);
+    float h = rN3(vWp * 4.0) * 0.5 + rN3(vWp * 13.0) * 0.3 + rN3(vWp * 40.0) * 0.2 * fF;
+    vec2 dH = vec2(dFdx(h), dFdy(h)) * uRockB;
+    vec3 sp = -vViewPosition, sx = dFdx(sp), sy = dFdy(sp);
+    vec3 R1 = cross(sy, normal), R2 = cross(normal, sx); float det = dot(sx, R1) * faceDirection;
+    normal = normalize(abs(det) * normal - sign(det) * (dH.x * R1 + dH.y * R2));
+  }
+  #endif
+`;
 const CLOUD = /* glsl */`
 float cloudDensity(vec2 uv){
   float a = texture2D(tNoise, uv + uCloudOff).r;
@@ -386,11 +446,12 @@ export function patch(mat, key, amp = 0, defs = {}) {
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
+    if (mat.defines.ROCK !== undefined) { sh.uniforms.uRockB = U.uRockB; sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', ROCKNRM); }
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
     if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined || mat.defines.TVERT !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
-    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') +
+    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') + (mat.defines.ROCK !== undefined ? RNOISE : '') +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
         { vec3 fn = normalize(cross(dFdx(vWp), dFdy(vWp))); vec3 vd = normalize(cameraPosition - vWp); diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(fn, vd))); }
       #endif
@@ -448,7 +509,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
         float snl = vWp.y + (texture2D(tNoise, vWp.xz * 0.0011).r - 0.5) * 240.0 + (texture2D(tNoise, vWp.xz * 0.0067).a - 0.5) * 70.0;
         float snow = smoothstep(640.0, 700.0, snl) * smoothstep(0.52, 0.72, normalize(vWN).y);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.94, 0.98) * (0.5 + 0.5 * uSunVis) * (1.0 - 0.35 * uCover), snow); // snow greys at night and under clouds
-      #endif`).replace('#include <opaque_fragment>', `
+      #endif` + ROCKCOL).replace('#include <opaque_fragment>', `
       {
         vec3 cp = vWp + uSunDir * ((1000.0 - vWp.y) / max(uSunDir.y, 0.06));
         float cs = cloudCov(cloudDensity(cp.xz * 0.00035));

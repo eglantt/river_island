@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { makeNoise, rng } from './noise.js';
 import { makeFoliageAtlas, CardAcc, cardAxes, TILE, makeBark, TexAcc, leafGeo, WCTX, wpush, wattrs } from './foliage.js';
 import { growSkeleton, pipeRadii, skeletonTubes, tube, rootPath, samplePts } from './treegen.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { U, patch, waterMaterial, rainMaterial, pointsMaterial, mistMaterial, skyMaterial } from './shaders.js';
 
 const C = (h) => new THREE.Color(h);
@@ -1111,35 +1112,48 @@ export function buildWorld(seed, Q) {
       cc.y -= r * 0.25; rockAcc.add(rockGeo(cc, r, 0.5 + R() * 0.3), rockCol(cRock), () => 0); rockList.push([x, z, r * 1.2]);
     }
   }
-  // faceted rock: displaced blob chopped by random planes (flat faces, sharp edges), flattened top
+  // (0.0.86) rounded boulder: a dense smooth-normal blob (detail by size), big soft lumps, 0-2 broken faces with rounded
+  // edges, flattened top, the bottom sunk; the surface detail (grain, relief, cracks, lichen, moss) is the shader's (ROCK)
+  // (was: a 320-triangle ball chopped by 6-9 planes: flat faces, sharp edges)
   function rockGeo(c, r, flat, RR = R) {
-    const g = new THREE.IcosahedronGeometry(1, 2), P = g.attributes.position, v = new THREE.Vector3();
-    const planes = Array.from({ length: 6 + Math.floor(RR() * 4) }, () => { const nn = new THREE.Vector3(RR() - 0.5, (RR() - 0.2) * 1.2, RR() - 0.5).normalize(); return [nn, 0.6 + RR() * 0.3]; });
+    const det = Math.max(3, Math.min(12, Math.round((r * 8 + 2.5) * (Q.terr < 180 ? 0.6 : 1))));
+    let g = new THREE.IcosahedronGeometry(1, det); g.deleteAttribute('normal'); g.deleteAttribute('uv'); g = mergeVertices(g);
+    // the island's random stream is left as the old shape used it (1 + 4 per plane), so nothing after the stones moves; the
+    // shape takes its own stream, seeded by the place
+    { const np = 6 + Math.floor(RR() * 4); for (let k = 0; k < np * 4; k++) RR(); }
+    RR = rng(Math.floor(Math.abs(c.x * 7919 + c.z * 104729 + seed * 31)) + 1);
+    const P = g.attributes.position, v = new THREE.Vector3(), o = RR() * 100;
+    const n3 = (x, y, z) => (N.n2(x + o, y) + N.n2(y - o, z + 3.1) + N.n2(z + 7.7, x - o)) * 0.6;
+    const cuts = [], nc = RR() < 0.55 ? (RR() < 0.35 ? 2 : 1) : 0;
+    for (let k = 0; k < nc; k++) cuts.push([new THREE.Vector3(RR() - 0.5, (RR() - 0.3) * 0.9, RR() - 0.5).normalize(), 0.5 + RR() * 0.25]);
+    const rot = RR() * 6.283, cr = Math.cos(rot), sr = Math.sin(rot), sx = 1.05 + RR() * 0.25, sy = 0.62 + RR() * 0.22, sz = 0.85 + RR() * 0.2, kk = 0.12;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i);
-      v.multiplyScalar(1 + 0.18 * N.n2(v.x * 1.3 + c.x, v.z * 1.3 + c.z + v.y));
-      for (const [nn, d] of planes) { const e = v.dot(nn) - d; if (e > 0) v.addScaledVector(nn, -e); }
-      if (v.y > flat) v.y = flat + (v.y - flat) * 0.3;
-      P.setXYZ(i, c.x + v.x * r * 1.15, c.y + v.y * r * 0.75, c.z + v.z * r);
+      v.multiplyScalar(1 + 0.26 * n3(v.x * 1.1, v.y * 1.1, v.z * 1.1) + 0.08 * n3(v.x * 2.7 + 9, v.y * 2.7, v.z * 2.7) + 0.022 * n3(v.x * 6.5, v.y * 6.5 + 4, v.z * 6.5));
+      for (const [nn, d] of cuts) { const e = v.dot(nn) - d; if (e > -kk) v.addScaledVector(nn, -(e > kk ? e : (e + kk) * (e + kk) / (4 * kk))); }
+      if (v.y > flat) v.y = flat + (v.y - flat) * 0.35;
+      if (v.y < -0.45) v.y = -0.45 + (v.y + 0.45) * 0.3;
+      const x = v.x * sx * r, z = v.z * sz * r;
+      P.setXYZ(i, c.x + x * cr - z * sr, c.y + v.y * sy * r * 1.15, c.z + x * sr + z * cr);
     }
     g.computeVertexNormals();
-    stones.push({ x: c.x, z: c.z, r: r * 1.25, geo: g.clone(), mesh: null });   // (11.12) for the height of the stone tops
+    stones.push({ x: c.x, z: c.z, r: r * 1.4, geo: g.clone(), mesh: null });   // (11.12) for the height of the stone tops
     return g;
   }
+  // (0.0.86) the vertex colour: the stone's own tone with a slow variation, darker and damp near the ground (and at the
+  // waterline); lichen and moss are the shader's now
   function rockCol(base) { return (v, n) => {
-    const grain = 0.82 + 0.22 * N.n2(v.x * 9, v.z * 9 + v.y * 7) + 0.1 * N.n2(v.x * 31, v.y * 29);
-    tmp.copy(base).multiplyScalar(grain);
-    const lich = N.n2(v.x * 2.3 + 7, v.z * 2.3 + v.y * 1.7);
-    if (lich > 0.45) tmp.lerp(C('#a8a48a'), 0.55); else if (lich < -0.6) tmp.lerp(C('#b0743c'), 0.45);
-    tmp.lerp(C('#4f6a30'), sm(0.55, 0.9, n.y) * sm(-0.2, 0.4, N.n2(v.x * 1.5, v.z * 1.5)) * 0.8 + sm(0.2, -0.7, n.z) * 0.25);
+    tmp.copy(base).multiplyScalar(0.9 + 0.16 * N.n2(v.x * 0.8 + 3, v.z * 0.8 + v.y * 1.3));
+    const hb = v.y - H(v.x, v.z), wet = sm(0.3, 0.0, hb) * (0.25 + 0.15 * sm(0.4, 0.0, H(v.x, v.z)));
+    tmp.multiplyScalar(1 - wet - 0.06 * sm(0.0, -0.7, n.y));
     return tmp;
   }; }
   // boulders inside the island and scattered stones
   {
     sec(5);
-    const cB = C('#8a857c'), cB2 = C('#726c63'), cM = C('#5a7438');
+    const cB = C('#8a857c'), cB2 = C('#726c63'), cM = C('#5a7438'), TYPES = [C('#b2afa8'), C('#94908a'), C('#b89f92'), C('#b0a38b')]; // (0.0.86) grey granite (light, dark), pink granite, sandstone
     const boulder = (x, z, r) => {
-      const g0 = H(x, z), cc = new THREE.Vector3(x, g0 - r * 0.22, z), base = R() < 0.5 ? cB : cB2;
+      const g0 = H(x, z), cc = new THREE.Vector3(x, g0 - r * 0.22, z), base = TYPES[Math.floor(R() * TYPES.length)];
       rockAcc.add(rockGeo(cc, r, 0.55 + R() * 0.3), rockCol(base), () => 0);
       trunks.push([x, z, r * 0.95, 'stone']); rockList.push([x, z, r * 1.2]);
     };
@@ -1305,7 +1319,7 @@ export function buildWorld(seed, Q) {
   const leafMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'leaf', 0.32, { LEAF: '' });
   const barkMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32);
   const addAcc = (acc, mat, cast = true) => { if (!acc.p.length) return; const m = new THREE.Mesh(acc.build(), mat); m.castShadow = cast; m.receiveShadow = true; group.add(m); };
-  addAcc(trunkAcc, barkMat); addAcc(sinkNS.trunk, barkMat, false); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, barkMat);
+  addAcc(trunkAcc, barkMat); addAcc(sinkNS.trunk, barkMat, false); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'rock', 0, Q.terr < 180 ? { ROCK: '', ROCKLO: '' } : { ROCK: '' })); // (0.0.86) own material (was the bark's)
   const folMat = FM.mk('foliage', 0.32), bushMat = FM.mk('bushfol', 0.32);
   for (const [acc, mat] of [[cardAcc, folMat], [bushCards, bushMat]]) {
     if (!acc.p.length) continue;
