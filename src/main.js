@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.88 alpha';
+const VERSION = '0.0.89 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
