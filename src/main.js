@@ -20,8 +20,10 @@ import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
 import { createFlashlight } from './flashlight.js';
+import { createGrass2 } from './grass2.js';
+import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.81 alpha';
+const VERSION = '0.0.82 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -47,7 +49,7 @@ const tier = (k) => Object.assign({}, TIERS[k], coarse && k === 'med' ? { shadow
 const NEXT = { clear: ['partly', 'partly', 'clear'], partly: ['clear', 'overcast', 'partly'], overcast: ['partly', 'rain', 'fog'], fog: ['clear', 'partly'], rain: ['overcast', 'storm', 'partly'], storm: ['rain'] };
 
 // ---------- settings ----------
-const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false, cap: 0 };
+const DEF = { cycle: 25, paused: false, hour: 17, day: 0, weather: 'clear', auto: true, quality: 'auto', wind: 0.35, volume: 0.7, mode: 'walk', clock: true, fps: false, seed: 20261124, camp: false, cap: 0, veg: 'gen' };
 let S = Object.assign({}, DEF);
 const SKEY = DEMO ? (DEMO.key || 'wind-demo-settings') : 'island-settings';
 try { Object.assign(S, JSON.parse(localStorage.getItem(SKEY) || '{}')); } catch (e) { /* storage unavailable */ }
@@ -125,10 +127,36 @@ function applyRenderQuality() {
   scene.traverse((o) => { if (o.material && 'needsUpdate' in o.material) o.material.needsUpdate = true; });
 }
 
+// ---------- vegetation (0.0.82): «Генерация» (the grass and reeds as they were) / «Реализм» ----------
+// «Реализм»: the new grass (blades in clumps over a carpet of cards painted by code: crosses and cups), the undercoat
+// under it (the terrain's ground with a thatch, its bump, dark roots), cattail instead of the reeds (cards and a share in
+// 3D) - the build chosen in the grass demo a5 (the modules' defaults). Built over the world, switched on the fly; the
+// old grass and reeds are only hidden. Not on «Низкое» (the button is off; the choice is kept for a higher quality);
+// on «Среднее» thinner.
+let veg = null;
+const vegOn = () => !DEMO && S.veg === 'real' && tierKey !== 'low';
+function disposeVeg() {
+  if (!veg) return;
+  veg.g.dispose(); veg.r.dispose(); veg = null;
+  if (world && world.meshes.grass) world.meshes.grass.visible = true;
+}
+function buildVeg() {
+  disposeVeg();
+  if (!vegOn() || !world) return;
+  const med = tierKey === 'med', Qv = { atlas: Q.atlas, bloom: Q.bloom, shadows: Q.shadows };
+  const g = createGrass2(world, Qv, scene, med ? { blades: 48, cards: 12.2 } : {});
+  const mats = []; world.group.traverse((o) => { if (o.isMesh && o.material && o.material.customProgramCacheKey && /^terrain/.test(o.material.customProgramCacheKey())) mats.push(o.material); });
+  g.applyUndercoat(mats);
+  const r = createReeds2(world, Qv, scene, med ? { reed3D: 0.32 } : {});
+  if (world.meshes.grass) world.meshes.grass.visible = false;
+  veg = { g, r };
+}
+
 // ---------- player ----------
 const P = { pos: new THREE.Vector3(), yaw: Math.PI / 2, pitch: 0.02, eye: 1.65, bob: 0, vy: 0, jy: 0, squat: 0, gy: 0, lastStep: 0, crouch: 0 };
 let curve = null, flyU = 0;
 function build() {
+  disposeVeg();
   if (world) { scene.remove(world.group); disposeGroup(world.group); world.disposeExtra(); fauna.dispose(); ducks.dispose(); gulls.dispose(); wfx.dispose(); snakes.dispose(); camp.dispose(); fish.dispose(); }
   world = buildWorld(S.seed, Q); world.bakeImpostors(renderer); scene.add(world.group);
   { // frogs live at the lily pads and in the reeds near the island
@@ -141,6 +169,7 @@ function build() {
   fauna = createFauna(world, Q, scene); ducks = createDucks(world, Q, scene); gulls = createGulls(world, Q, scene); wfx = createWaterFx(scene, Q); snakes = createSnakes(world, Q, scene); fish = createFish(world, Q, scene);
   if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna, world, scene, camera, renderer, sun, sun2, hemi });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
+  buildVeg();
   U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
   P.pos.set(world.spawn[0], world.H(world.spawn[0], world.spawn[1]) + P.eye, world.spawn[1]); P.pitch = 0.02; P.gy = P.pos.y; P.jy = 0; P.vy = 0;
   // face roughly west along the river, avoiding a trunk right in front
@@ -318,7 +347,7 @@ function updateEnv(dt) {
   // (0.0.71) sun and moon hand over where both are ~0 (sun light ends at -1 deg, the moon's grows from -3 to -10 deg of
   // the sun as the sky darkens): no moonlight coming on like a switch
   if (el > -3) { lCol.copy(sc); lI = 2.7 * sunInt * sOcc; }
-  else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.5 * mBright * (0.5 + 0.5 * sm(0, 0.15, md.y)) * (1 - 0.75 * c) * mOcc * sm(-3, -10, el); }
+  else { lCol.setRGB(0.5, 0.62, 1.0); lI = 0.4 * mBright /* (0.0.82) -20% */ * (0.5 + 0.5 * sm(0, 0.15, md.y)) * (1 - 0.75 * c) * mOcc * sm(-3, -10, el); }
   const lOff = lI * kDiff * Math.max(0.15, lDir.y); lI *= kDir; // (0.0.68) the direct share; lOff goes to the sky light
   {
     const isSun = el > -3, hr = S.paused ? 0 : 24 / (S.cycle * 60); // game hours per second
@@ -509,6 +538,7 @@ function syncUI() {
   seg('speed', S.cycle); $('pause').checked = S.paused; seg('wx', S.weather); seg('qual', S.quality); seg('mode', S.mode); seg('fcap', S.cap || 0);
   $('hour').value = S.hour; $('hourval').textContent = fmt(S.hour); $('auto').checked = S.auto; $('wind').value = S.wind; $('vol').value = S.volume;
   $('showclock').checked = S.clock; $('showfps').checked = S.fps; $('camp').checked = !!S.camp;
+  { const low = tierKey === 'low'; seg('veg', low ? 'gen' : S.veg); document.querySelector('#veg button[data-v=real]').disabled = low; $('vnote').textContent = low ? 'Реализм доступен на среднем и высоком качестве' : S.veg === 'real' ? 'Плотнее и живее; кадров меньше' : ''; }
   $('qnote').textContent = S.quality === 'auto' ? `Сейчас: ${Q.name.toLowerCase()}` : '';
 }
 $('speed').addEventListener('click', (e) => { const v = e.target.dataset && e.target.dataset.v; if (!v) return; S.cycle = +v; save(); syncUI(); });
@@ -540,6 +570,10 @@ $('qual').addEventListener('click', (e) => {
   const nk = v === 'auto' ? (coarse ? 'med' : 'high') : v; autoDone = v !== 'auto';
   if (nk !== tierKey) { tierKey = nk; Q = tier(nk); rebuildSoon(); }
   syncUI();
+});
+$('veg').addEventListener('click', (e) => {
+  const v = e.target.dataset && e.target.dataset.v; if (!v || e.target.disabled || v === S.veg) return;
+  S.veg = v; save(); $('busy').hidden = false; setTimeout(() => { buildVeg(); $('busy').hidden = true; syncUI(); }, 60);
 });
 $('camp').addEventListener('change', (e) => { S.camp = e.target.checked; save(); camp.setVisible(S.camp); for (const l of SH.L) if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } SH.fresh = [true, true]; applyRenderQuality(); });
 let photo = false;
@@ -621,6 +655,7 @@ function frame(now) {
   else if (started || S.mode === 'fly' || freeCam) updatePlayer(dt); else { P.yaw += dt * 0.03; camera.position.copy(P.pos); camera.rotation.set(0.03, P.yaw, 0, 'YXZ'); }
   updateEnv(dt); lightning(dt);
   if (DEMO) DEMO.tick(dt);
+  if (veg) { veg.g.update(camera); veg.r.update(); }
   if (torch) {
     const can = started && S.mode === 'walk' && !freeCam && !photo;
     if (!can && torchOn) setTorch(false);

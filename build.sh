@@ -34,6 +34,18 @@ open('flashlight-demo.html', 'w', encoding='utf-8').write(t.replace('/*BUNDLE*/'
 PY
 rm -f dist/flash.js
 ls -l flashlight-demo.html
+# grass demo page (17.12): the island with the new grass (clumps, seed heads, cards painted by code) and a panel
+npx esbuild src/grass-entry.js --bundle --minify --format=iife --target=es2019 --outfile=dist/grass.js --log-level=warning
+python3 - <<'PY'
+t = open('template.html', encoding='utf-8').read()
+b = open('dist/grass.js', encoding='utf-8').read().replace('</script', '<\\/script')
+import re
+t = re.sub(r'<title>.*?</title>', '<title>Остров на реке — демо травы a5</title>', t, count=1)
+t = re.sub(r'<link rel="manifest"[^>]*>', '', t)
+open('grass-demo-a5.html', 'w', encoding='utf-8').write(t.replace('/*BUNDLE*/', b))
+PY
+rm -f dist/grass.js
+ls -l grass-demo-a5.html
 # birds lab page: only the birds, orbit camera, pose gallery (own template)
 npx esbuild src/birds-lab.js --bundle --minify --format=iife --target=es2019 --outfile=dist/birds.js --log-level=warning
 python3 - <<'PY'
