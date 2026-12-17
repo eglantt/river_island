@@ -206,7 +206,9 @@ const FIRELIGHT = `
   if (uFireL.w > 0.001) {
     vec3 fd_ = uFireL.xyz - vWp; float d_ = length(fd_);
     if (d_ < 14.5) {
-      vec3 Nf = normalize(vWN) * (gl_FrontFacing ? 1.0 : -1.0);
+      // (0.0.76) the world normal from three's own (view-space, with the model's and the instance's rotation and the face
+      // direction); vWN is the object-space normal and was wrong for anything turned (the tent at 90 deg lit only edge-on)
+      vec3 Nf = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
       float lit = 0.0;
       for (int s_ = 0; s_ < 2; s_++) {
         vec3 Lp = uFireL.xyz + vec3(0.0, s_ == 0 ? -0.3 : 0.35, 0.0);
@@ -220,25 +222,34 @@ const FIRELIGHT = `
         float w_ = clamp(1.0 - pow(dl / 14.0, 4.0), 0.0, 1.0);
         float vis = 1.0;
         if (uTentA.w > 0.5) {
-          // the tent's dome as an ellipsoid a little inside the canvas, in its own frame
-          vec3 A = vec3(0.95, 1.05, 0.71);
           vec3 a0 = vWp - uTentA.xyz, a1 = Lp - uTentA.xyz;
-          vec3 pl = vec3(a0.x * uTentB.x - a0.z * uTentB.y, a0.y, a0.x * uTentB.y + a0.z * uTentB.x) / A;
-          vec3 ql = vec3(a1.x * uTentB.x - a1.z * uTentB.y, a1.y, a1.x * uTentB.y + a1.z * uTentB.x) / A;
-          vec3 dr = ql - pl; float qa = dot(dr, dr), qb = dot(pl, dr), qc = dot(pl, pl) - 1.0, disc = qb * qb - qa * qc;
-          if (disc > 0.0) {
-            float sq = sqrt(disc), t0 = (-qb - sq) / qa, t1 = (-qb + sq) / qa;
-            float ts = 0.1 / dl, ch = (min(t1, 1.0) - max(t0, ts)) * sqrt(qa);
-            float ym = (pl + dr * clamp((t0 + t1) * 0.5, 0.0, 1.0)).y;
-            float blk = smoothstep(0.0, 0.12, ch) * step(0.0, ym);
-            if (blk > 0.0) {
-              float pass_ = 0.0;
-              if (qc < 0.0 && t1 < 1.0) { // from inside: does the path leave through the door?
-                vec3 E = (pl + dr * t1) * A;
-                float e = (E.x / 0.6) * (E.x / 0.6) + ((E.y - 0.125) / 0.725) * ((E.y - 0.125) / 0.725);
-                pass_ = (1.0 - smoothstep(0.7, 1.0, e)) * step(0.125, E.y) * step(0.2, E.z);
-              }
-              vis = 1.0 - blk * (1.0 - pass_);
+          vec3 P = vec3(a0.x * uTentB.x - a0.z * uTentB.y, a0.y, a0.x * uTentB.y + a0.z * uTentB.x);
+          vec3 Q = vec3(a1.x * uTentB.x - a1.z * uTentB.y, a1.y, a1.x * uTentB.y + a1.z * uTentB.x);
+          // (0.0.76) inside the tent? by its real shape (rectangular sections 2 x 1.5 m shrinking with height), the inner
+          // side of the walls by its normal facing in; from inside, light gets in only through the door
+          float u_ = clamp(P.y / 1.1, 0.0, 1.0), cs = pow(max(1.0 - pow(u_, 1.8), 0.0), 0.6);
+          float kq = max(abs(P.x) / 1.0, abs(P.z) / 0.75);
+          vec3 Nl = vec3(Nf.x * uTentB.x - Nf.z * uTentB.y, Nf.y, Nf.x * uTentB.y + Nf.z * uTentB.x);
+          bool inside_ = P.y > -0.05 && P.y < 1.12 && (kq < cs - 0.03 || (kq < cs + 0.015 && (dot(Nl.xz, P.xz) < 0.0 || Nl.y > 0.6)));
+          if (inside_) {
+            // where the path crosses the front panel (z ~ 0.62 m) - inside the door's arch?
+            float pass_ = 0.0;
+            if (Q.z > 0.62 && P.z < 0.62) {
+              vec3 E = P + (Q - P) * ((0.62 - P.z) / (Q.z - P.z));
+              float e = (E.x / 0.6) * (E.x / 0.6) + ((E.y - 0.125) / 0.725) * ((E.y - 0.125) / 0.725);
+              pass_ = (1.0 - smoothstep(0.75, 1.0, e)) * smoothstep(0.1, 0.15, E.y);
+            }
+            vis = pass_;
+          } else {
+            // outside: a path through the dome (an ellipsoid a little inside the canvas) is blocked, the chord's length
+            // softens the edge
+            vec3 A = vec3(0.95, 1.05, 0.71), pl = P / A, ql = Q / A;
+            vec3 dr = ql - pl; float qa = dot(dr, dr), qb = dot(pl, dr), qc = dot(pl, pl) - 1.0, disc = qb * qb - qa * qc;
+            if (disc > 0.0) {
+              float sq = sqrt(disc), t0 = (-qb - sq) / qa, t1 = (-qb + sq) / qa;
+              float ts = 0.1 / dl, ch = (min(t1, 1.0) - max(t0, ts)) * sqrt(qa);
+              float ym = (pl + dr * clamp((t0 + t1) * 0.5, 0.0, 1.0)).y;
+              vis = 1.0 - smoothstep(0.0, 0.12, ch) * step(0.0, ym);
             }
           }
         }
