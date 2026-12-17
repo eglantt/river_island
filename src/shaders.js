@@ -27,7 +27,59 @@ export const U = {
   uCam: { value: new THREE.Vector3() }, uMist: { value: 0 }, uFogCol: { value: new THREE.Color() },
   uFF: { value: 0 }, uBolt: { value: new THREE.Vector4(0, 0, 0, 0) }, uCampOn: { value: 0 }, uFireL: { value: new THREE.Vector4(0, 0, 0, 0) }, uFireC: { value: new THREE.Vector3(1, 0.6, 0.29) }, uTentA: { value: new THREE.Vector4(0, 0, 0, 0) }, uTentB: { value: new THREE.Vector2(1, 0) }, uFirePh: { value: 0 }, uFireW: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashP: { value: new THREE.Vector4(0, 0, 0, 0) }, uFlashD: { value: new THREE.Vector4(0, -1, 0, 0.9) }, uFlashC: { value: new THREE.Vector4(1, 1, 1, 0.95) }, uFlashK: { value: new THREE.Vector2(2, 1) }, uCampA: { value: new THREE.Vector4(0, 0, 999, 999) }, uCampB: { value: new THREE.Vector4(1, 0, 1, 1) }, uOpen: { value: 1 }, uRainbow: { value: 0 }, uHaze: { value: new THREE.Color() }, uMtnK: { value: new THREE.Vector3(1, 1, 1) }, uLee: { value: new THREE.Vector4(0, 0, 1, 0) }, uLeeS: { value: new THREE.Vector3(1, 1, 0) }, uSunOccM: { value: 1 }, uSunOcc: { value: 1 }, uMoonOcc: { value: 1 }, uFogNear: { value: 100 }, uFogFar: { value: 6000 }, uFogSky: { value: 0 }, uSkyFog: { value: new THREE.Color() }, uDust: { value: 0 }, uPx: { value: 1 }, uDepthBox: { value: new THREE.Vector4(-480, -240, 960, 480) },
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
+  // (0.0.85) ground fog (see HFOG): x density at the water (1/m), y height scale (m), z water level, w clumps (0 on low);
+  // uHFS: sun direction, forward glow; uHFW: xy clumps' drift (noise units)
+  uHF: { value: new THREE.Vector4(0, 0.9, 0, 1) }, uHFS: { value: new THREE.Vector4(0, 1, 0, 0) }, uHFW: { value: new THREE.Vector2() },
 };
+
+// ---------- (0.0.85) ground fog ----------
+// The mist of 0.0.84 was three flat sheets: they cut the reeds and the bank along straight lines and, looked at along
+// the river, their noise squeezed into streaks like a liquid surface. Now every material takes a fog whose density is
+// greatest at the water and drops off with height, summed along the line of sight (closed form): stems sink into it
+// from below, far over the water it is a solid pale band, from above there is little of it. A slow noise drifting with
+// the wind thins and thickens it (clumps, gaps); towards the sun it glows warm. Two pale sheets (mistMaterial) are left
+// for the air between things.
+export const HFOG = /* glsl */`
+#ifndef HF_DEF
+#define HF_DEF
+uniform vec4 uHF, uHFS; uniform vec2 uHFW;
+float hfH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float hfN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(hfH(i), hfH(i + vec2(1.0, 0.0)), f.x), mix(hfH(i + vec2(0.0, 1.0)), hfH(i + vec2(1.0, 1.0)), f.x), f.y); }
+// clumps: stretched along the wind
+float hfClump(vec2 q){
+  vec2 w = normalize(vec2(0.85, 0.53)); vec2 r = vec2(dot(q, w), dot(q, vec2(-w.y, w.x)));
+  return hfN(r * vec2(0.045, 0.11) + uHFW) * 0.6 + hfN(r * vec2(0.12, 0.27) + uHFW * 1.7 + 5.3) * 0.4;
+}
+// x: share of fog between the eye (c) and the point (p); rgb-free, the colour is the caller's
+float hfAmt(vec3 p, vec3 c){
+  if (uHF.x <= 0.0) return 0.0;
+  vec3 r = p - c; float L = length(r);
+  // below the water the fog is as at the surface (under the clear shallows the bed took far more than the water over it: a hard edge)
+  float H = uHF.y, ec = min((uHF.z - c.y) / H, 0.0), ep = min((uHF.z - p.y) / H, 0.0), dy = (max(p.y, uHF.z) - max(c.y, uHF.z)) / H;
+  float od = uHF.x * L * (abs(dy) > 1e-3 ? (exp(ec) - exp(ep)) / dy : exp(ec));
+  if (uHF.w > 0.0) od *= mix(1.0, 0.2 + 1.6 * (hfClump(p.xz) * 0.55 + hfClump(mix(c.xz, p.xz, 0.6)) * 0.45), uHF.w);
+  return (1.0 - exp(-od)) * 0.94;
+}
+vec3 hfCol(vec3 base, vec3 vd){
+  float g = pow(max(dot(vd, uHFS.xyz), 0.0), 6.0) * uHFS.w;
+  return base * (1.04 + g * vec3(0.85, 0.55, 0.25));
+}
+#endif
+`;
+THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
+  varying float vFogDepth;
+  varying vec3 vFogWP;
+#endif
+`;
+THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
+  vFogDepth = - mvPosition.z;
+  vFogWP = cameraPosition + transpose(mat3(viewMatrix)) * mvPosition.xyz;
+#endif
+`;
+THREE.ShaderChunk.fog_pars_fragment = THREE.ShaderChunk.fog_pars_fragment.replace('varying float vFogDepth;', 'varying float vFogDepth;\n\tvarying vec3 vFogWP;\n' + HFOG);
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(/#endif\s*$/, `\t{ vec3 d_ = vFogWP - cameraPosition; float a_ = hfAmt(vFogWP, cameraPosition); if (a_ > 0.0) gl_FragColor.rgb = mix(gl_FragColor.rgb, hfCol(fogColor, normalize(d_)), a_); }\n#endif\n`);
+if (!THREE.ShaderChunk.fog_fragment.includes('hfAmt') || !THREE.ShaderChunk.fog_pars_fragment.includes('vFogWP')) console.error('HFOG: fog chunks not patched');
 
 const CLOUD = /* glsl */`
 float cloudDensity(vec2 uv){
@@ -330,7 +382,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
   }
   mat.onBeforeCompile = (sh) => {
-    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB']) sh.uniforms[k] = U[k];
+    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB', 'uHF', 'uHFS', 'uHFW']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
@@ -338,7 +390,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined || mat.defines.TVERT !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
-    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
+    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
         { vec3 fn = normalize(cross(dFdx(vWp), dFdy(vWp))); vec3 vd = normalize(cameraPosition - vWp); diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(fn, vd))); }
       #endif
@@ -416,6 +468,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
           vec3 haze = mix(uSkyFog, uHaze + uGlow * pow(sd, 4.0) * 0.22 * (1.0 - uDark) * (1.0 - uCover * 0.8), 0.55 * (1.0 - uFogSky));
           haze = mix(haze, haze * 0.62, back) * mix(uMtnK.x, 1.0, fogK);
           outgoingLight = mix(outgoingLight, haze, f);
+          outgoingLight = mix(outgoingLight, hfCol(uSkyFog, vd), hfAmt(vWp, cameraPosition)); // (0.0.85) ground fog at their feet
         #endif
         #ifdef DETAIL
           if (vWp.y < -0.02) {
@@ -483,7 +536,7 @@ export function skyMaterial() {
       uniform sampler2D tNoise; uniform vec2 uCloudOff; uniform float uCover, uDark, uSunVis, uNight, uMoonPhase, uMoonVis, uTime, uFlash, uSunOccM, uRainbow;
       uniform vec3 uSunDir, uMoonDir, uZen, uHor, uGlow, uSunCol, uCloudLit, uCloudDark, uSkyFog; uniform float uFogSky;
       varying vec3 vDir;
-      ${CLOUD}${SKYFN}
+      ${CLOUD}${SKYFN}${HFOG}
       float hash(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
       // stars: a hash with different weights per axis (the one above is symmetric in x, y, z, so the sky mirrored itself)
       float hashS(vec3 p){ p = fract(p * vec3(0.1031, 0.11369, 0.13787)); p += dot(p, p.yzx + 19.19); return fract((p.x + p.y) * p.z); }
@@ -580,6 +633,10 @@ export function skyMaterial() {
         }
         float hb = uFogSky * (1.0 - smoothstep(-0.02, 0.22 + 0.55*uFogSky, d.y));
         col = mix(col, uSkyFog, max(hb, uFogSky*uFogSky*0.8));
+        if (uHF.x > 0.0) { // (0.0.85) the ground fog on the horizon: a thin pale band, the ray never leaves it below the horizon
+          float od = d.y > 0.0 ? uHF.x * uHF.y * exp(min((uHF.z - cameraPosition.y) / uHF.y, 0.0)) / max(d.y, 0.003) : 1e3;
+          col = mix(col, hfCol(uSkyFog, d), (1.0 - exp(-od)) * 0.94);
+        }
         col += vec3(0.75, 0.8, 1.0) * uFlash * (0.4 + 0.8*cov);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
@@ -882,19 +939,25 @@ export function pointsMaterial(kind) {
 }
 
 // ---------- low mist over the river ----------
+// (0.0.85) two pale sheets (~0.3 and ~0.9 m) for the air between things; the fog itself is HFOG. A third of the old
+// strength, clumps stretched along the wind, and a sheet fades out when looked at along it (that was the "liquid")
 export function mistMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: U, transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
     vertexShader: /* glsl */`varying vec3 vWp; void main(){ vec4 w = modelMatrix*vec4(position,1.0); vWp = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
     fragmentShader: /* glsl */`
       uniform sampler2D tNoise; uniform float uTime, uMist; uniform vec3 uFogCol, uCam; uniform vec2 uWindDir; varying vec3 vWp;
+      ${HFOG}
       void main(){
-        float n = texture2D(tNoise, vWp.xz*0.012 + vec2(uTime*0.006, uTime*0.002) + vWp.y*0.1).r;
-        float n2 = texture2D(tNoise, vWp.xz*0.031 - vec2(uTime*0.004, 0.0)).g;
-        float a = smoothstep(0.35, 0.85, n*0.65 + n2*0.35) * uMist;
-        float d = length(vWp.xz - uCam.xz);
-        a *= smoothstep(3.0, 14.0, d) * (1.0 - smoothstep(300.0, 900.0, d));
-        gl_FragColor = vec4(uFogCol*1.05, a*0.55);
+        vec2 w = normalize(vec2(0.85, 0.53)); vec2 q = vec2(dot(vWp.xz, w), dot(vWp.xz, vec2(-w.y, w.x)));
+        vec2 dr = vec2(uTime*0.006, uTime*0.002) + vWp.y*0.37;
+        float n = texture2D(tNoise, q*vec2(0.006, 0.016) + dr).r;
+        float n2 = texture2D(tNoise, q*vec2(0.017, 0.04) - dr*0.7).g;
+        float a = smoothstep(0.4, 0.85, n*0.65 + n2*0.35) * uMist;
+        vec3 vd = vWp - uCam; float d = length(vd); vd /= d;
+        a *= smoothstep(2.0, 9.0, d) * (1.0 - smoothstep(60.0, 220.0, d));
+        a *= smoothstep(0.03, 0.22, abs(vd.y));
+        gl_FragColor = vec4(hfCol(uFogCol*1.05, vd), a*0.18);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

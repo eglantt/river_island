@@ -2072,7 +2072,7 @@ export function buildWorld(seed, Q) {
   sky.renderOrder = -10; sky.material.depthTest = false; sky.frustumCulled = false; group.add(sky);
   {
     const geos = [];
-    for (let k = 0; k < 3; k++) { const g = new THREE.PlaneGeometry(2200, 520, 1, 1); g.rotateX(-Math.PI / 2); g.translate(0, 0.25 + k * 0.45, 0); geos.push(g); }
+    for (const y of [0.3, 0.9]) { const g = new THREE.PlaneGeometry(2200, 520, 1, 1); g.rotateX(-Math.PI / 2); g.translate(0, y, 0); geos.push(g); } // (0.0.85) 2 pale sheets (were 3)
     const acc = new Acc(); geos.forEach((g) => acc.add(g, () => white));
     meshes.mist = new THREE.Mesh(acc.build(), mistMaterial()); meshes.mist.renderOrder = 3; meshes.mist.frustumCulled = false; group.add(meshes.mist);
   }

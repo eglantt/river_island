@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.84 alpha';
+const VERSION = '0.0.85 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -412,6 +412,12 @@ function updateEnv(dt) {
   const wa = Math.sin(gameTime * 0.01) * 0.4; U.uWindDir.value.set(Math.cos(wa) * 0.9 + 0.1, Math.sin(wa) * 0.5 + 0.4).normalize();
   U.uCloudOff.value.addScaledVector(U.uWindDir.value, dt * (0.0012 + windS * 0.0035));
   U.uCloudOff.value.set(U.uCloudOff.value.x % 1, U.uCloudOff.value.y % 1);
+  // (0.0.85) ground fog (HFOG in shaders.js): as thick as the old mist sheets were (dawn, fog, a little in overcast / rain);
+  // thicker and taller in the "fog" weather; clumps off on low; glows towards a low sun
+  U.uHF.value.set(0.055 * U.uMist.value, 0.8 + 0.7 * clamp(W.mist, 0, 1), 0, tierKey === 'low' ? 0 : 1);
+  U.uHFS.value.set(sd.x, sd.y, sd.z, sm(-0.06, 0.08, sd.y) * (1 - W.dark) * (1 - 0.7 * c) * 0.9);
+  U.uHFW.value.x = (U.uHFW.value.x + dt * (0.004 + windS * 0.03)) % 1000;
+  if ((fogScan += dt) > 1) { fogScan = 0; fogMats(); }
   // particles
   const dry = 1 - sm(0.1, 0.4, W.rain);
   U.uFF.value = sm(-3, -9, el) * dry; U.uDust.value = sunInt * sOcc * (1 - c) * (1 - night);
@@ -627,6 +633,23 @@ let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
 // (0.0.67) the wind's phases run on a frame at a time at the speed the wind has now (see U.uPhA in shaders.js), so the
 // wind slider and the weather change only how fast things swing from now on; they start again with the hourly wrap
 // of uTime, as the swings did before
+// (0.0.85) the ground fog in every material that has fog: the patched ones and the ShaderMaterials on U get its uniforms
+// already; the plain three.js ones (and any ShaderMaterial with its own uniforms) get them here, checked once a second
+let fogScan = 0;
+function fogMats() {
+  scene.traverse((o) => {
+    const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+    for (const m of ms) {
+      if (!m.fog || m.userData.hf) continue;
+      m.userData.hf = 1;
+      if (m.isShaderMaterial) { if (m.uniforms && !m.uniforms.uHF) { m.uniforms.uHF = U.uHF; m.uniforms.uHFS = U.uHFS; m.uniforms.uHFW = U.uHFW; } continue; }
+      const prev = m.onBeforeCompile;
+      if (prev && prev.toString().includes('uHFW')) continue; // patch() already adds them
+      m.onBeforeCompile = function (sh, r) { if (prev) prev.call(this, sh, r); sh.uniforms.uHF = U.uHF; sh.uniforms.uHFS = U.uHFS; sh.uniforms.uHFW = U.uHFW; };
+      m.needsUpdate = true;
+    }
+  });
+}
 const DIFF_G = 0.8; // (0.0.68) how much of the direct sunlight taken off in fog / overcast is given back as sky light
 function windPhases(dg, wrap) {
   const A = U.uPhA.value, B = U.uPhB.value, G = U.uPhG.value, C = U.uPhC.value, W = U.uWP.value, w = U.uWind.value, d = U.uWindDir.value;
