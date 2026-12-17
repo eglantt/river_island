@@ -89,10 +89,10 @@ export function createCamp(world, Q, scene, coarse) {
   // split and round firewood as a teepee, charred where the fire is; every point sits on the visible ground. The coals
   // and the charred undersides (attribute glow) smoulder at night, flickering with the flames, and go out with the fire ----
   const fireG = new THREE.Group(); fireG.position.copy(fireP); group.add(fireG);
-  const PITGLOW = { value: 0 };
+  const PITGLOW = { value: 0 }; let pitR = 0.55; // (0.0.87) the stone ring's radius: grass up to it
   {
     const G = world.Hmesh || H, gy = (x, z) => G(fireP.x + x, fireP.z + z) - fireP.y;
-    const { geo } = firePitGeometry({ seed: 777, gy });
+    const { geo, ringR } = firePitGeometry({ seed: 777, gy }); pitR = ringR;
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'pit', 0);
     const pb = mat.onBeforeCompile;
     mat.onBeforeCompile = (sh, r) => {
@@ -254,7 +254,7 @@ export function createCamp(world, Q, scene, coarse) {
   function setVisible(v) { group.visible = v; if (!v) { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; } }
   function dispose() { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
   return {
-    update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85,
+    update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85, get pitR() { return pitR; },
     get state() { return { fire, smoke: smokeAmt, out }; },
     blocks: (x, z) => {
       if (!group.visible) return false;

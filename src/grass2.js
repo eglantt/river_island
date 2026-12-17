@@ -210,7 +210,7 @@ function grassMat(opts, uni) {
 
 export function createGrass2(world, Q, scene, P0 = {}) {
   const P = Object.assign({}, GRASS2, P0);
-  const { H, N, islandE, trunks, rockList, stoneTop } = world;
+  const { H, N, islandE, trunks, rockList, stoneTop } = world, rockReach = world.rockReach || [];
   const group = new THREE.Group(); group.name = 'grass2'; scene.add(group);
   const uni = { uGR: { value: new THREE.Vector3() }, uGMoon: { value: new THREE.Vector4() }, uGI: { value: new THREE.Vector2(P.cardIn || 0, P.cardIn2 || 0) } };
   const lodB = { value: new THREE.Vector3() }, lodC = { value: new THREE.Vector3() };
@@ -232,11 +232,15 @@ export function createGrass2(world, Q, scene, P0 = {}) {
     const tall = cl(0.9 + 0.3 * a - 0.2 * c + 0.1 * b, 0.35, 1.4) * P.height;
     return { dens, dry, tall, rk, h };
   };
-  const okAt = (x, z) => {
+  const okAt = (x, z, mask = false) => {
     if (islandE(x, z) > 0.97) return null;
     const h = H(x, z); if (h < 0.3 + N.n2(x * 0.4, z * 0.4) * 0.1) return null;
     let rk = 9; for (const [rx, rz, r] of rockList) { const q = Math.hypot(rx - x, rz - z) / r; if (q < rk) rk = q; }
-    if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || rk < 0.72 || (rk < 1.3 && stoneTop(x, z) > h - 0.02)) return null;
+    // (0.0.87) by a stone only where the stone really is (its shape), not in a circle round it: an elongated stone left a
+    // bare ring along its narrow sides; the circle stays for the logs
+    const nearSt = rk < 2.2 && rockReach.some(([a, b, rr]) => Math.hypot(a - x, b - z) < rr + 0.05);
+    if (mask) return h; // (0.0.87) the undercoat runs on under the stones (its 25 cm cells left a bare green halo round them)
+    if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || (rk < 0.72 && !nearSt) || ((rk < 1.3 || nearSt) && stoneTop(x, z) > h - 0.02)) return null;
     return h;
   };
 
@@ -336,7 +340,7 @@ export function createGrass2(world, Q, scene, P0 = {}) {
     const MW = Math.max(4, Math.ceil((x1 - x0 + CH) / 0.25)), MH = Math.max(4, Math.ceil((z1 - z0 + CH) / 0.25));
     const md = new Uint8Array(MW * MH * 4);
     for (let j = 0; j < MH; j++) for (let i = 0; i < MW; i++) {
-      const x = x0 + (i + 0.5) * 0.25, z = z0 + (j + 0.5) * 0.25, h = okAt(x, z), o = (j * MW + i) * 4;
+      const x = x0 + (i + 0.5) * 0.25, z = z0 + (j + 0.5) * 0.25, h = okAt(x, z, true), o = (j * MW + i) * 4;
       if (h === null) continue;
       const F = fields(x, z); md[o] = Math.round(255 * Math.min(1, 0.35 + F.dens)); md[o + 1] = Math.round(255 * F.dry); md[o + 3] = 255;
     }

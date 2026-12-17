@@ -26,27 +26,6 @@ export function firePitGeometry(o = {}) {
     }
   };
 
-  // ---- the earth patch: dark, ragged edge, ash in the middle ----
-  {
-    const g = new THREE.CircleGeometry(1, 72, 0, Math.PI * 2); g.rotateX(-Math.PI / 2);
-    // more rings so the patch bends with the ground
-    const rg = new THREE.RingGeometry(0.001, 1, 72, 8); rg.rotateX(-Math.PI / 2);
-    const pa = rg.attributes.position;
-    for (let i = 0; i < pa.count; i++) {
-      const x = pa.getX(i), z = pa.getZ(i), a = Math.atan2(z, x), r = Math.hypot(x, z);
-      const edge = 0.74 + 0.07 * N.n2(Math.cos(a) * 1.3 + 3, Math.sin(a) * 1.3) + 0.025 * N.n2(Math.cos(a) * 3.5, Math.sin(a) * 3.5 + 9);
-      const X = Math.cos(a) * r * edge, Z = Math.sin(a) * r * edge; pa.setXYZ(i, X, gy(X, Z) + 0.02 + 0.012 * (1 - r) * (1 - r), Z); // (0.0.74) 2-3 cm up, else it vanished from afar
-    }
-    const cEarth = C('#4a4038'), cEarth2 = C('#352d26'), cAsh = C('#55524d'), cAsh2 = C('#2a2827'), cSoot = C('#151312');
-    add(rg, (v, n, c) => {
-      const r = Math.hypot(v.x, v.z), k = 0.5 + 0.5 * N.fbm(v.x * 9, v.z * 9, 3);
-      c.copy(cEarth).lerp(cEarth2, k);
-      c.lerp(cSoot, sm(0.55, 0.3, r) * 0.7);
-      c.lerp(cAsh2.clone().lerp(cAsh, sm(0.1, 0.6, N.n2(v.x * 14, v.z * 14) * 0.5 + 0.5)), sm(0.4, 0.15, r) * 0.9);
-      return 0;
-    });
-  }
-
   // ---- stones ----
   const stoneGeo = (len, wid, hgt, seed) => {
     const g = new THREE.IcosahedronGeometry(1, 3), pa = g.attributes.position, v = new V3();
@@ -62,6 +41,7 @@ export function firePitGeometry(o = {}) {
     }
     return g;
   };
+  let ringR = 0.55; const ringA = []; // (0.0.87) the ring's radius and its stones' angles
   const STONES = [C('#77746e'), C('#6a625a'), C('#57524d'), C('#837a6e'), C('#4a4643'), C('#8a857c')];
   {
     let a = R() * 6.28; const ring = [];
@@ -72,6 +52,7 @@ export function firePitGeometry(o = {}) {
       list.push({ len, wid, hgt }); total += len * 2 * 0.95;
     }
     const rr = Math.max(0.5, total / (Math.PI * 2));
+    ringR = rr;
     for (const s of list) {
       a += (s.len * 0.95) / rr;
       const r = rr + (R() - 0.5) * 0.05, cx = Math.cos(a) * r, cz = Math.sin(a) * r;
@@ -83,7 +64,7 @@ export function firePitGeometry(o = {}) {
       g.translate(cx, y0 + s.hgt * 0.62 - sink, cz);
       const base = STONES[Math.floor(R() * STONES.length)], seed = R() * 40;
       a += (s.len * 0.95) / rr;
-      ring.push([cx, cz]);
+      ring.push([cx, cz]); ringA.push(Math.atan2(cz, cx));
       add(g, (v, n, c) => {
         const toC = -(n.x * v.x + n.z * v.z) / Math.max(0.01, Math.hypot(v.x, v.z)); // facing the fire
         c.copy(base).multiplyScalar(0.82 + 0.3 * n3(v.x * 18 + seed, v.y * 18, v.z * 18) + 0.12 * Math.max(0, n.y));
@@ -92,6 +73,43 @@ export function firePitGeometry(o = {}) {
         c.multiplyScalar(1 - 0.25 * sm(0.03, -0.01, v.y - gy(v.x, v.z))); // earthy foot
         return 0.22 * sm(0.0, 0.7, toC) * sm(0.66, 0.42, Math.hypot(v.x, v.z)); // (0.0.74) the inner sides catch the fire's glow
       });
+    }
+  }
+
+  // ---- the earth patch: dark, ragged edge, ash in the middle ----
+  // (0.0.87) built after the stones: its edge runs under the ring (ring radius +-3-5 cm, a little ragged), so no dark
+  // band shows outside the stones (it reached ~0.74 m, ~20 cm past them); a few crumbs of ash and charcoal lie in the
+  // gaps just outside
+  {
+    const g = new THREE.CircleGeometry(1, 72, 0, Math.PI * 2); g.rotateX(-Math.PI / 2);
+    // more rings so the patch bends with the ground
+    const rg = new THREE.RingGeometry(0.001, 1, 72, 8); rg.rotateX(-Math.PI / 2);
+    const pa = rg.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), z = pa.getZ(i), a = Math.atan2(z, x), r = Math.hypot(x, z);
+      const edge = ringR + 0.02 + 0.03 * N.n2(Math.cos(a) * 1.3 + 3, Math.sin(a) * 1.3) + 0.015 * N.n2(Math.cos(a) * 3.5, Math.sin(a) * 3.5 + 9);
+      const X = Math.cos(a) * r * edge, Z = Math.sin(a) * r * edge; pa.setXYZ(i, X, gy(X, Z) + 0.02 + 0.012 * (1 - r) * (1 - r), Z); // (0.0.74) 2-3 cm up, else it vanished from afar
+    }
+    const cEarth = C('#4a4038'), cEarth2 = C('#352d26'), cAsh = C('#55524d'), cAsh2 = C('#2a2827'), cSoot = C('#151312');
+    add(rg, (v, n, c) => {
+      const r = Math.hypot(v.x, v.z), k = 0.5 + 0.5 * N.fbm(v.x * 9, v.z * 9, 3);
+      c.copy(cEarth).lerp(cEarth2, k);
+      c.lerp(cSoot, sm(0.55, 0.3, r) * 0.7);
+      c.lerp(cAsh2.clone().lerp(cAsh, sm(0.1, 0.6, N.n2(v.x * 14, v.z * 14) * 0.5 + 0.5)), sm(0.4, 0.15, r) * 0.9);
+      return 0;
+    });
+  }
+
+  { // crumbs in the gaps outside the ring (own hash: the random stream of the rest stays as it was)
+    const hh = (k) => { const x = Math.sin(k * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+    const cC = C('#26221f'), cA = C('#5c5852');
+    for (let k = 0; k < ringA.length; k++) {
+      const a0 = ringA[k], a1 = ringA[(k + 1) % ringA.length], am = a0 + ((((a1 - a0) % 6.2832) + 6.2832) % 6.2832) / 2, n = 2 + Math.floor(hh(k) * 2);
+      for (let j = 0; j < n; j++) {
+        const a = am + (hh(k * 7 + j) - 0.5) * 0.12, r = ringR + 0.07 + hh(k * 13 + j) * 0.08, x = Math.cos(a) * r, z = Math.sin(a) * r, s = 0.007 + hh(k * 3 + j) * 0.012;
+        const g = new THREE.CircleGeometry(s, 5); g.rotateX(-Math.PI / 2); g.rotateY(hh(k + j) * 6); g.translate(x, gy(x, z) + 0.012, z);
+        const ash = hh(k * 5 + j * 11) < 0.5; add(g, (v, nn, cc) => { cc.copy(ash ? cA : cC); return 0; });
+      }
     }
   }
 
@@ -189,5 +207,5 @@ export function firePitGeometry(o = {}) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setAttribute('normal', new THREE.Float32BufferAttribute(NR, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(CL, 3)); geo.setAttribute('glow', new THREE.Float32BufferAttribute(GL, 1));
   // one vertex per corner shared by its triangles (the parts were built as separate triangles): ~1/5 of the vertices
-  return { geo: mergeVertices(geo, 1e-5), coals };
+  return { geo: mergeVertices(geo, 1e-5), coals, ringR };
 }

@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.86 alpha';
+const VERSION = '0.0.87 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -170,7 +170,7 @@ function build() {
   if (DEMO && DEMO.onWorld) DEMO.onWorld({ ducks, fauna, world, scene, camera, renderer, sun, sun2, hemi });
   camp = createCamp(world, Q, scene, coarse); camp.setVisible(!!S.camp);
   buildVeg();
-  U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL);
+  U.uCampA.value.set(camp.tentP.x, camp.tentP.z, camp.fireP.x, camp.fireP.z); U.uCampB.value.set(Math.cos(camp.yaw), Math.sin(camp.yaw), camp.halfW, camp.halfL); U.uPit.value.set(camp.pitR + 0.11, camp.pitR + 0.7);
   P.pos.set(world.spawn[0], world.H(world.spawn[0], world.spawn[1]) + P.eye, world.spawn[1]); P.pitch = 0.02; P.gy = P.pos.y; P.jy = 0; P.vy = 0;
   // face roughly west along the river, avoiding a trunk right in front
   let best = Math.PI / 2, bestScore = -1;

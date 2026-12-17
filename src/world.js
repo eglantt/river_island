@@ -498,7 +498,7 @@ export function buildWorld(seed, Q) {
   // ---------- island vegetation ----------
   const FM = foliageMats(Q), cardAcc = new CardAcc(), bushCards = new CardAcc();
   const tint = (k = 1) => new THREE.Color(1, 1, 0.92).multiplyScalar((0.85 + R() * 0.3) * k);
-  const trunks = [], rockList = []; // collision circles; rocks (grass-free zones)
+  const trunks = [], rockList = [], rockReach = []; // collision circles; rocks (grass-free zones); (0.0.87) rocks' real reach
   let islandTrees = null, campSpot = null;
   // nothing grows or lies on the camp: the tent with its guy lines and pegs, and the fire, plus a margin
   const inCamp = (x, z, pad = 0) => !!campSpot && (Math.hypot(x - campSpot.x, z - campSpot.z) < 2.6 + pad || Math.hypot(x - campSpot.fx, z - campSpot.fz) < 1.8 + pad);
@@ -1109,7 +1109,7 @@ export function buildWorld(seed, Q) {
       if (!c) continue;
       const [x, z] = c, g0 = H(x, z), r = 0.25 + R() * 0.7, cc = new THREE.Vector3(x, g0 + r * 0.15, z);
       if (inCamp(x, z, r + 1.5)) continue;
-      cc.y -= r * 0.25; rockAcc.add(rockGeo(cc, r, 0.5 + R() * 0.3), rockCol(cRock), () => 0); rockList.push([x, z, r * 1.2]);
+      cc.y -= r * 0.25; putRock(cc, r, 0.5 + R() * 0.3, () => rockCol(cRock), R, 0.25);
     }
   }
   // (0.0.86) rounded boulder: a dense smooth-normal blob (detail by size), big soft lumps, 0-2 broken faces with rounded
@@ -1137,8 +1137,32 @@ export function buildWorld(seed, Q) {
       P.setXYZ(i, c.x + x * cr - z * sr, c.y + v.y * sy * r * 1.15, c.z + x * sr + z * cr);
     }
     g.computeVertexNormals();
-    stones.push({ x: c.x, z: c.z, r: r * 1.4, geo: g.clone(), mesh: null });   // (11.12) for the height of the stone tops
+    let rad = 0; for (let i = 0; i < P.count; i++) rad = Math.max(rad, Math.hypot(P.getX(i) - c.x, P.getZ(i) - c.z));
+    g.userData.rad = rad; // (0.0.87) the real reach on the ground
+    stones.push({ x: c.x, z: c.z, r: rad + 0.1, geo: g.clone(), mesh: null });   // (11.12) for the height of the stone tops
     return g;
+  }
+  // (0.0.87) a stone that keeps clear of the others: built, measured, and if it would cut into a stone, a log or a tree
+  // already there (its real reach + gap) moved away from it, up to 0.9 m (only onto ground about as high, not into the
+  // camp); if there is no room, dropped. The random stream is used as before either way. Grass-free zone and collisions
+  // by the real reach. Returns the reach (0: dropped)
+  // (rockList keeps its old margins: the camp, ducks, gulls, snakes and later placements go by it as before; col is
+  // called after the shape, as the old code called rockCol, so the random stream stays the same)
+  function putRock(cc, r, flat, col, RR = R, gap = 0.15) {
+    const g = rockGeo(cc, r, flat, RR), rad = g.userData.rad, st = stones[stones.length - 1], cf = col();
+    const clash = (x, z) => rockReach.find(([a, b, rr]) => Math.hypot(a - x, b - z) < rr + rad + gap) || trunks.find(([a, b, rr, k]) => (!k || k === 'log' || k === 'stump') && Math.hypot(a - x, b - z) < rr + rad);
+    let x = cc.x, z = cc.z, hit = clash(x, z), ok = !hit;
+    if (hit) {
+      let dx = x - hit[0], dz = z - hit[1]; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
+      for (let d = 0.1; d <= 0.9 + 1e-6 && !ok; d += 0.1) {
+        const nx = cc.x + dx * d, nz = cc.z + dz * d;
+        if (Math.abs(H(nx, nz) - H(cc.x, cc.z)) < 0.35 && !inCamp(nx, nz, rad + 0.3) && !clash(nx, nz)) { x = nx; z = nz; ok = true; }
+      }
+    }
+    if (!ok) { stones.pop(); g.dispose(); return 0; }
+    if (x !== cc.x || z !== cc.z) { const dy = H(x, z) - H(cc.x, cc.z); g.translate(x - cc.x, dy, z - cc.z); st.geo.translate(x - cc.x, dy, z - cc.z); st.x = x; st.z = z; }
+    rockAcc.add(g, cf, () => 0); rockList.push([x, z, r * 1.2]); rockReach.push([x, z, rad]);
+    return { x, z, rad };
   }
   // (0.0.86) the vertex colour: the stone's own tone with a slow variation, darker and damp near the ground (and at the
   // waterline); lichen and moss are the shader's now
@@ -1152,10 +1176,13 @@ export function buildWorld(seed, Q) {
   {
     sec(5);
     const cB = C('#8a857c'), cB2 = C('#726c63'), cM = C('#5a7438'), TYPES = [C('#b2afa8'), C('#94908a'), C('#b89f92'), C('#b0a38b')]; // (0.0.86) grey granite (light, dark), pink granite, sandstone
-    const boulder = (x, z, r) => {
-      const g0 = H(x, z), cc = new THREE.Vector3(x, g0 - r * 0.22, z), base = TYPES[Math.floor(R() * TYPES.length)];
-      rockAcc.add(rockGeo(cc, r, 0.55 + R() * 0.3), rockCol(base), () => 0);
-      trunks.push([x, z, r * 0.95, 'stone']); rockList.push([x, z, r * 1.2]);
+    // (0.0.87) a boulder and its smaller neighbours are of one rock (the neighbours a shade off), each apart from the others
+    let groupBase = null;
+    const boulder = (x, z, r, extra = false) => {
+      const g0 = H(x, z), cc = new THREE.Vector3(x, g0 - r * 0.22, z), pick = TYPES[Math.floor(R() * TYPES.length)];
+      const base = extra && groupBase ? groupBase.clone().multiplyScalar(0.92 + 0.16 * ((r * 97.31) % 1)) : (groupBase = pick);
+      const p = putRock(cc, r, 0.55 + R() * 0.3, () => rockCol(base), R, 0.3 + 0.5 * ((r * 53.7) % 1));
+      if (p) trunks.push([p.x, p.z, p.rad * 0.9, 'stone']);
     };
     const nBo = 4 + Math.floor(R() * 4);
     for (let i = 0, made = 0; i < 60 && made < nBo; i++) {
@@ -1164,13 +1191,13 @@ export function buildWorld(seed, Q) {
       if (inCamp(c[0], c[1], 3.2)) continue;
       const r = 0.6 + R() * 0.9; boulder(c[0], c[1], r); made++;
       const extra = R() < 0.45 ? 1 + Math.floor(R() * 2) : 0;
-      for (let k = 0; k < extra; k++) { const a = R() * 6.28, dd = r + 0.4 + R() * 0.6, x = c[0] + Math.cos(a) * dd, z = c[1] + Math.sin(a) * dd; if (onIsland(x, z) && !inCamp(x, z, 1.4)) boulder(x, z, 0.3 + R() * 0.4); }
+      for (let k = 0; k < extra; k++) { const a = R() * 6.28, dd = r + 0.4 + R() * 0.6, x = c[0] + Math.cos(a) * dd, z = c[1] + Math.sin(a) * dd; if (onIsland(x, z) && !inCamp(x, z, 1.4)) boulder(x, z, 0.3 + R() * 0.4, true); }
     }
     for (let i = 0; i < 55; i++) {
       const c = randIsland(1.05, 30); if (!c) continue;
       const r = 0.06 + R() * 0.14, cc = new THREE.Vector3(c[0], H(c[0], c[1]) - r * 0.1, c[1]);
       if (inCamp(c[0], c[1], 1.0)) continue;
-      rockAcc.add(rockGeo(cc, r, 0.5), rockCol(cB2), () => 0); rockList.push([c[0], c[1], r * 1.2]);
+      putRock(cc, r, 0.5, () => rockCol(cB2));
     }
     // stones on the tail bar: a few washed cobbles along it, some in a small group at the waterline, one or two bigger
     const cStone = C('#8f887c'), cStone2 = C('#6d675f');
@@ -1182,7 +1209,7 @@ export function buildWorld(seed, Q) {
       if (rockList.some(([rx, rz, rr]) => Math.hypot(rx - x, rz - z) < rr + 0.25)) continue;
       const big = made < 2, r = big ? 0.3 + RB() * 0.2 : 0.07 + RB() * 0.16;
       const cc = new THREE.Vector3(x, h - r * (big ? 0.3 : 0.15), z);
-      rockAcc.add(rockGeo(cc, r, 0.45 + RB() * 0.2, RB), rockCol(RB() < 0.5 ? cStone : cStone2), () => 0); rockList.push([x, z, r * 1.2]);
+      putRock(cc, r, 0.45 + RB() * 0.2, () => rockCol(RB() < 0.5 ? cStone : cStone2), RB);
       if (big) trunks.push([x, z, r * 0.9, 'stone']);
       made++;
     }
@@ -1281,7 +1308,7 @@ export function buildWorld(seed, Q) {
       { const [ox, oz] = bp(bx + sxo - 0.3, Math.max(1.2, sdd - 1.9)), ns = 3 + Math.floor(RB() * 3); // the heap: a little below the stump, toward the water
         for (let k = 0; k < ns; k++) { const rr = k === 0 ? 0.24 + RB() * 0.1 : 0.1 + RB() * 0.13, xx = ox + (RB() - 0.5) * 1.1, zz = oz + (RB() - 0.5) * 0.8, hh = H(xx, zz);
           if (rockList.some(([a, b2, r2]) => Math.hypot(a - xx, b2 - zz) < (r2 + rr) * 0.9) || Math.hypot(xx - stX, zz - stZ) < stR + rr) continue;
-          rockAcc.add(rockGeo(new THREE.Vector3(xx, hh + rr * (k === 0 ? 0.35 : 0.3 + RB() * 0.25), zz), rr, 0.55 + RB() * 0.15, RB), rockCol(RB() < 0.5 ? C('#8f887c') : C('#77716a')), () => 0); rockList.push([xx, zz, rr * 1.2]); }
+          putRock(new THREE.Vector3(xx, hh + rr * (k === 0 ? 0.35 : 0.3 + RB() * 0.25), zz), rr, 0.55 + RB() * 0.15, () => rockCol(RB() < 0.5 ? C('#8f887c') : C('#77716a')), RB, 0.01); }
         trunks.push([ox, oz, 0.4, 'stones']); }
       { const [x, z, h] = bp(bx + sxo, sdd), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
         const stC = (v) => tmp.copy(cDw2).multiplyScalar(0.62 + 0.2 * N.n2(v.y * 30, v.x * 7));
@@ -1291,7 +1318,7 @@ export function buildWorld(seed, Q) {
         trunks.push([x, z, r + 0.1, 'stump']); }
       { const [x, z] = bp(bx - 5, 0.9);
         for (let k = 0; k < 5; k++) { const rr = 0.14 + RB() * 0.2, xx = x + (RB() - 0.5) * 0.9, zz = z + (RB() - 0.5) * 0.7, hh = H(xx, zz);
-          rockAcc.add(rockGeo(new THREE.Vector3(xx, hh + rr * (k < 3 ? 0.2 : 0.55), zz), rr, 0.55, RB), rockCol(RB() < 0.5 ? C('#8f887c') : C('#6d675f')), () => 0); rockList.push([xx, zz, rr * 1.2]); }
+          putRock(new THREE.Vector3(xx, hh + rr * (k < 3 ? 0.2 : 0.55), zz), rr, 0.55, () => rockCol(RB() < 0.5 ? C('#8f887c') : C('#6d675f')), RB, 0.01); }
         trunks.push([x, z, 0.45, 'stones']); }
     }
     const fx = -60 - R() * 40, fside = -SG, zc = mz(fx), hw = hwAt(fx);
@@ -1313,7 +1340,7 @@ export function buildWorld(seed, Q) {
     for (let k = 0; k < 16; k++) {
       const x = cxa + 12 + R() * (cliffL - 24); if (cliffFall(x) < 0.6) continue;
       const r = 0.2 + R() * 0.6, dd = hwAt(x) + cliffOff(x) - 2.2 + R() * 1.4, z = mz(x) + cliffSide * dd, cc = new THREE.Vector3(x, H(x, z) + r * 0.15, z);
-      cc.y -= r * 0.15; rockAcc.add(rockGeo(cc, r, 0.6), rockCol(cR), () => 0);
+      cc.y -= r * 0.15; putRock(cc, r, 0.6, () => rockCol(cR));
     }
   }
   const leafMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'leaf', 0.32, { LEAF: '' });
@@ -1369,7 +1396,8 @@ export function buildWorld(seed, Q) {
         const [x, z] = c, h = H(x, z); if (h < 0.3 + N.n2(x * 0.4, z * 0.4) * 0.1) continue;
         // the grass grows up to the stone itself (the list radius has a 20% margin), shorter right at its foot
         let rk = 9; for (const [rx, rz, r] of rockList) { const q = Math.hypot(rx - x, rz - z) / r; if (q < rk) rk = q; }
-        if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || rk < 0.72 || (rk < 1.3 && stoneTop(x, z) > H(x, z) - 0.02)) continue;   // (11.12) never inside a stone
+        const nearSt = rk < 2.2 && rockReach.some(([a, b, rr]) => Math.hypot(a - x, b - z) < rr + 0.05);
+        if (trunks.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r * 0.8) || (rk < 0.72 && !nearSt) || ((rk < 1.3 || nearSt) && stoneTop(x, z) > H(x, z) - 0.02)) continue;   // (11.12) never inside a stone; (0.0.87) checked over the stone's real reach
         const patchy = N.n2(x * 0.25, z * 0.25);
         d.position.set(x, h - 0.03, z); d.rotation.set(0, R() * 6.28, 0);
         const hs = (0.22 + R() * 0.3) * (0.8 + 0.5 * sm(-0.3, 0.6, patchy)) * sm(0.2, 0.55, h) * (0.5 + 0.5 * sm(0.72, 1.25, rk));
@@ -2136,7 +2164,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
+  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, rockReach, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
 }
 
 export function disposeGroup(g) {

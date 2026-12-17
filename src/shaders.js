@@ -29,6 +29,7 @@ export const U = {
   uRiver: { value: new THREE.Vector4(0, 0, 0, 40) }, // meander a1,f1(phase),.., halfwidth
   // (0.0.85) ground fog (see HFOG): x density at the water (1/m), y height scale (m), z water level, w clumps (0 on low);
   // uHFS: sun direction, forward glow; uHFW: xy clumps' drift (noise units)
+  uPit: { value: new THREE.Vector2(0.95, 0.95) }, // (0.0.87) grass round the fire pit: hidden inside x, trodden down (lower, drier) out to y
   uRockB: { value: 0.04 }, // (0.0.86) stone relief depth (m)
   uHF: { value: new THREE.Vector4(0, 0.9, 0, 1) }, uHFS: { value: new THREE.Vector4(0, 1, 0, 0) }, uHFW: { value: new THREE.Vector2() },
 };
@@ -116,10 +117,38 @@ const ROCKCOL = /* glsl */`
     // thin cracks: where a slow noise crosses its middle, only in some places
     float cr = abs(rN3(vWp * 1.6 + 3.0) - 0.5), crm = smoothstep(0.58, 0.72, rN3(vWp * 0.9 + 11.0));
     c *= 1.0 - (1.0 - smoothstep(0.005, 0.018 + px * 3.0, cr)) * crm * 0.6;
-    // lichen (pale grey-yellow, spotty edge), rust
-    float li = rN3(vWp * 3.3 + 21.0) * 0.7 + rN3(vWp * 15.0) * 0.3;
-    c = mix(c, vec3(0.42, 0.41, 0.3) * (0.85 + 0.3 * rN3(vWp * 30.0)), smoothstep(0.68, 0.71, li) * 0.7);
-    c = mix(c, vec3(0.36, 0.2, 0.09), smoothstep(0.74, 0.8, rN3(vWp * 4.1 + 40.0)) * 0.35);
+    // (0.0.87) lichen: separate round colonies 2-10 cm, one per cell (two sizes of cell), lobed edge, a paler rim, thin
+    // (the grain shows through); in clusters, more on the tops and the south (+z) faces, little on the sides, none
+    // underneath; grey-green and pale yellow-green, now and then a small orange one. Far off: a faint average tint
+    {
+      vec3 wn0 = normalize(vWN);
+      float where = smoothstep(-0.15, 0.5, wn0.y + max(wn0.z, 0.0) * 0.35) * smoothstep(0.32, 0.55, rN3(vWp * 1.4 + 21.0));
+      if (where > 0.0) {
+        float fC = 1.0 - smoothstep(0.004, 0.012, px);
+        vec3 lc = vec3(0.0); float la = 0.0;
+        for (int k = 0; k < 2; k++) {
+          vec3 q = vWp * (k == 0 ? 10.0 : 6.0) + float(k) * 17.3, i = floor(q), f = fract(q);
+          float h = rH3(i + 3.0);
+          if (h < 0.4) continue;
+          vec3 o = vec3(rH3(i + 11.1), rH3(i + 23.7), rH3(i + 5.3)) * 0.36 + 0.32;
+          float r = 0.14 + 0.18 * rH3(i + 41.0), d = length(f - o) + (rN3(q * 5.0) - 0.5) * 0.09;
+          float a = 1.0 - smoothstep(r * 0.82, r, d);
+          if (a <= 0.0) continue;
+          float t = rH3(i + 63.0);
+          vec3 col = t < 0.08 ? vec3(0.55, 0.2, 0.03) : (t < 0.45 ? vec3(0.5, 0.52, 0.24) : vec3(0.47, 0.5, 0.38));
+          col *= (0.85 + 0.25 * rN3(q * 9.0)) * (1.0 + 0.18 * smoothstep(r * 0.55, r * 0.85, d)); // paler rim
+          float aa = a * (0.55 + 0.25 * rH3(i + 77.0)) * (t < 0.08 ? smoothstep(0.24, 0.16, r) : 1.0);
+          if (aa > la) { la = aa; lc = col; }
+        }
+        c = mix(c, lc, la * where * fC);
+        c = mix(c, vec3(0.4, 0.43, 0.29), 0.08 * where * (1.0 - fC)); // far off
+      }
+    }
+    // (0.0.87) rust: faint streaks running down the sides (was: big brown rings)
+    {
+      float st = rN3(vec3(vWp.x * 26.0, vWp.y * 1.6, vWp.z * 26.0) + 40.0) * smoothstep(0.55, 0.75, rN3(vWp * 1.1 + 33.0));
+      c = mix(c, c * vec3(1.05, 0.82, 0.62), smoothstep(0.6, 0.85, st) * 0.35 * (1.0 - smoothstep(0.4, 0.8, abs(normalize(vWN).y))));
+    }
     // moss on the tops and the north faces
     vec3 wn = normalize(vWN);
     float mo = smoothstep(0.62, 0.95, wn.y + max(-wn.z, 0.0) * 0.45 + (rN3(vWp * 2.5 + 5.0) - 0.5) * 0.7) * smoothstep(0.6, 0.76, rN3(vWp * 1.2 + 9.0) * 0.75 + rN3(vWp * 6.0) * 0.25);
@@ -207,6 +236,9 @@ const PROJ = /* glsl */`
   transformed.y += sway * (1.0 - uOpen) * 0.05;
 #endif
 vec4 mvPosition = vec4(transformed, 1.0);
+#ifdef HIDECAMP
+  vTrm = 0.0;
+#endif
 #ifdef USE_INSTANCING
   mvPosition = instanceMatrix * mvPosition;
   #ifdef HIDECAMP
@@ -215,8 +247,14 @@ vec4 mvPosition = vec4(transformed, 1.0);
     vec2 d = o - uCampA.xy;
     vec2 l = vec2(d.x * uCampB.x - d.y * uCampB.y, d.x * uCampB.y + d.y * uCampB.x); // tent-local (x across, y along)
     bool inTent = abs(l.x) < uCampB.z + 0.12 && abs(l.y) < uCampB.w + 0.35;
-    bool inPit = length(o - uCampA.zw) < 0.95;
+    float dP = length(o - uCampA.zw);
+    bool inPit = dP < uPit.x;
     if (inTent || inPit) mvPosition.y -= 5.0;
+    else { // (0.0.87) trodden round the pit: half height at the stones, full by uPit.y
+      vTrm = 1.0 - smoothstep(uPit.x, uPit.y, dP);
+      float oy = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).y;
+      mvPosition.y = oy + (mvPosition.y - oy) * (1.0 - 0.5 * vTrm);
+    }
   }
   #endif
 #endif
@@ -442,16 +480,16 @@ export function patch(mat, key, amp = 0, defs = {}) {
     else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
   }
   mat.onBeforeCompile = (sh) => {
-    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB', 'uHF', 'uHFS', 'uHFW']) sh.uniforms[k] = U[k];
+    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB', 'uHF', 'uHFS', 'uHFW', 'uPit']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (mat.defines.ROCK !== undefined) { sh.uniforms.uRockB = U.uRockB; sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', ROCKNRM); }
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
     if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined || mat.defines.BAT !== undefined || mat.defines.TGRASS !== undefined || mat.defines.TVERT !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
-    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
+    sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\n#ifdef HIDECAMP\nvarying float vTrm;\nuniform vec2 uPit;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
-    sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') + (mat.defines.ROCK !== undefined ? RNOISE : '') +
+    sh.fragmentShader = `#ifdef HIDECAMP\nvarying float vTrm;\n#endif\nuniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN + (mat.defines.MTN !== undefined ? HFOG : '') + (mat.defines.ROCK !== undefined ? RNOISE : '') +
       (mat.defines.WIND2 !== undefined ? 'uniform vec4 uWP[6];\nvarying float vFl;\n' : '') + sh.fragmentShader.replace('#include <alphatest_fragment>', `#ifdef CARD
         { vec3 fn = normalize(cross(dFdx(vWp), dFdy(vWp))); vec3 vd = normalize(cameraPosition - vWp); diffuseColor.a *= smoothstep(0.06, 0.32, abs(dot(fn, vd))); }
       #endif
@@ -509,6 +547,9 @@ export function patch(mat, key, amp = 0, defs = {}) {
         float snl = vWp.y + (texture2D(tNoise, vWp.xz * 0.0011).r - 0.5) * 240.0 + (texture2D(tNoise, vWp.xz * 0.0067).a - 0.5) * 70.0;
         float snow = smoothstep(640.0, 700.0, snl) * smoothstep(0.52, 0.72, normalize(vWN).y);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.94, 0.98) * (0.5 + 0.5 * uSunVis) * (1.0 - 0.35 * uCover), snow); // snow greys at night and under clouds
+      #endif
+      #ifdef HIDECAMP
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.0, 0.62), vTrm * 0.4); // (0.0.87) trodden: drier
       #endif` + ROCKCOL).replace('#include <opaque_fragment>', `
       {
         vec3 cp = vWp + uSunDir * ((1000.0 - vWp.y) / max(uSunDir.y, 0.06));
