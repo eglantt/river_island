@@ -19,8 +19,9 @@ import { createWaterFx } from './waterfx.js';
 import { createSnakes } from './snakes.js';
 import { createFish } from './fish.js';
 import { createLightning } from './lightning.js';
+import { createFlashlight } from './flashlight.js';
 
-const VERSION = '0.0.77 alpha';
+const VERSION = '0.0.78 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -92,6 +93,11 @@ wn.wrapS = wn.wrapT = THREE.RepeatWrapping; wn.magFilter = THREE.LinearFilter; w
 let tierKey = S.quality === 'auto' ? (coarse ? 'med' : 'high') : S.quality, Q = tier(tierKey);
 let world = null, fauna = null, ducks = null, gulls = null, wfx = null, snakes = null, fish = null, camp = null, composer = null, bloom = null;
 const audio = createAudio();
+// (0.0.78) the hand torch: walk only; F or the round button; its light always exists (switching changes only its strength)
+const torch = DEMO ? null : createFlashlight(scene, { shadows: true });
+let torchOn = false;
+function setTorch(v) { if (v === torchOn) return; torchOn = v; audio.click(v); const b = document.getElementById('torch'); if (b) { b.classList.toggle('on', v); b.setAttribute('aria-pressed', v ? 'true' : 'false'); } }
+{ const tb = document.getElementById('torch'); if (tb) tb.addEventListener('click', (e) => { e.stopPropagation(); setTorch(!torchOn); }); }
 
 function applyRenderQuality() {
   let pr = Q.scale;
@@ -171,6 +177,7 @@ addEventListener('keyup', (e) => { keys[e.code] = false; });
 // debug: U in the free camera shows markers above the snakes
 let snakeMarks = null, showMarks = false;
 addEventListener('keydown', (e) => { if (e.code === 'KeyU' && freeCam) showMarks = !showMarks; });
+addEventListener('keydown', (e) => { if (e.code === 'KeyF' && !e.repeat && e.target.tagName !== 'INPUT' && started && S.mode === 'walk' && !freeCam && !photo) setTorch(!torchOn); });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 const pad = $('pad'), stick = $('stick'), knob = $('knob');
 pad.addEventListener('pointerdown', (e) => {
@@ -614,6 +621,14 @@ function frame(now) {
   else if (started || S.mode === 'fly' || freeCam) updatePlayer(dt); else { P.yaw += dt * 0.03; camera.position.copy(P.pos); camera.rotation.set(0.03, P.yaw, 0, 'YXZ'); }
   updateEnv(dt); lightning(dt);
   if (DEMO) DEMO.tick(dt);
+  if (torch) {
+    const can = started && S.mode === 'walk' && !freeCam && !photo;
+    if (!can && torchOn) setTorch(false);
+    const tb = document.getElementById('torch'); if (tb) tb.hidden = !can;
+    torch.update(dt, camera, torchOn);
+    // the frogs near where the beam falls fall silent for a few seconds
+    if (torch.level > 0.5) { const h = torch.hand, d = torch.dir, ca = Math.cos(torch.spot.angle * 1.2); audio.hushFrogs((x, z) => { const dx = x - h.x, dy = -0.2 - h.y, dz = z - h.z, l = Math.hypot(dx, dy, dz); return l < 25 && (dx * d.x + dy * d.y + dz * d.z) / l > ca; }); }
+  }
   U.uCam.value.copy(camera.position);
   world.group.children.forEach((o) => { if (o.material && o.material.side === THREE.BackSide) o.position.copy(camera.position); });
   fauna.update(dt, gameTime, Object.assign(env, fenv, { cam: camera.position, yaw: S.mode === 'walk' ? P.yaw + Math.PI / 2 : 0 }));

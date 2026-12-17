@@ -6,19 +6,20 @@ import * as THREE from 'three';
 import { U, patch } from './shaders.js';
 import { applyWindParams, WIND_BUILD } from './windparams.js';
 import { tentGeometries } from './tent.js';
+import { createFlashlight, TORCH } from './flashlight.js';
 
-const VERSION = 1, KEY = 'flash-demo-params-4', SKEY = 'flash-demo-settings';
+const VERSION = 2, KEY = 'flash-demo-params-5', SKEY = 'flash-demo-settings';
 // [key, label, min, max, step, default]
 const GROUPS = [
   ['Фонарик', [
-    ['power', 'Яркость, кд', 0, 400, 1, 55],
-    ['angle', 'Ширина луча (половина угла), °', 5, 45, 0.5, 17],
-    ['soft', 'Мягкость края', 0, 1, 0.01, 0.4],
-    ['ring', 'Светлое кольцо в пятне', 0, 1, 0.01, 0.45],
-    ['spill', 'Свет за краем пятна', 0, 0.3, 0.005, 0.06],
-    ['kelvin', 'Оттенок, К (меньше — теплее)', 3000, 9000, 50, 6500],
-    ['range', 'Дальность, м', 8, 80, 1, 45],
-    ['lag', 'Запаздывание руки', 0, 1, 0.01, 0.35],
+    ['power', 'Яркость, кд', 0, 400, 1, TORCH.power],
+    ['angle', 'Ширина луча (половина угла), °', 5, 45, 0.5, TORCH.angle],
+    ['soft', 'Мягкость края', 0, 1, 0.01, TORCH.soft],
+    ['ring', 'Светлое кольцо в пятне', 0, 1, 0.01, TORCH.ring],
+    ['spill', 'Свет за краем пятна', 0, 0.3, 0.005, TORCH.spill],
+    ['kelvin', 'Оттенок, К (меньше — теплее)', 3000, 9000, 50, TORCH.kelvin],
+    ['range', 'Дальность, м', 8, 80, 1, TORCH.range],
+    ['lag', 'Запаздывание руки', 0, 1, 0.01, TORCH.lag],
   ]],
   ['Тени', [
     ['shadows', 'Тени от фонаря (0 — нет, 1 — есть)', 0, 1, 1, 1],
@@ -40,7 +41,7 @@ globalThis.__WIND_DEMO = demo;
 
 // ---- the room: 24 x 16 m, 6 m high; a pool of river water along one long wall ----
 const RW = 24, RD = 16, RH = 6, FL = 0.45, POOL = { x0: -4.5, x1: 4.5, z0: -7.6, z1: -3.2 };
-let E = null, room = null, spot = null, beamTex = null, on = false, built = false;
+let E = null, room = null, torch = null, on = false, built = false;
 const me = { x: 9, z: 2, yaw: Math.PI / 2, pitch: -0.08, dir: new THREE.Vector3(-1, 0, 0) };
 
 function vcolPlane(w, h, sw, sh, colFn) {
@@ -122,36 +123,17 @@ function buildRoom() {
     room.add(tg);
   }
   scene.add(room);
-  // the torch: a spot light that always exists (switching it on changes only its strength: no shader rebuild, no hitch)
-  beamTex = makeBeam();
-  spot = new THREE.SpotLight(0xffffff, 0, P.range, P.angle * Math.PI / 180, P.soft, 2);
-  spot.map = beamTex; spot.castShadow = true; spot.shadow.mapSize.set(1024, 1024); spot.shadow.bias = -0.0004; spot.shadow.normalBias = 0.02; spot.shadow.camera.near = 0.1;
-  spot.shadow.autoUpdate = false;
-  scene.add(spot, spot.target);
+  // the torch: the game's own (flashlight.js)
+  torch = createFlashlight(scene, { shadows: true, params: P });
+  // the island's crown stand-ins (they exist only for the sun's shadow) would cast the shadows of trees that are not
+  // in the room: none here
+  world.shadowProxies.length = 0;
+  // only the room, the river water under the pool, the rain and the lights are drawn (checked just before each frame:
+  // the animals switch their own meshes on in their updates)
+  const water = world.group.children.find((o) => o.material && o.material.uniforms && o.material.uniforms.tWaterN);
+  const keep = (o) => o === room || o.isLight || o === torch.cone || o === torch.spot.target || (o.material && o.material.uniforms === U) || (o.type === 'Object3D' && o.children.length === 0);
+  scene.onBeforeRender = () => { for (const o of scene.children) if (!keep(o) && o !== world.group) o.visible = false; for (const o of world.group.children) o.visible = o === water; };
   built = true;
-}
-
-// the beam's pattern: a bright centre, a lighter ring, a soft edge and a faint spill (a canvas drawn by code)
-function makeBeam() {
-  const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const t = new THREE.CanvasTexture(c); t.userData.c = c; drawBeam(t); return t;
-}
-function drawBeam(t) {
-  const c = t.userData.c, S = c.width, x = c.getContext('2d'), im = x.createImageData(S, S);
-  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const r = Math.hypot(i + 0.5 - S / 2, j + 0.5 - S / 2) / (S / 2);
-    const core = Math.exp(-r * r * 9), ring = P.ring * 0.5 * Math.exp(-Math.pow((r - 0.62) / 0.09, 2)), body = 0.55 * (1 - Math.min(1, r / 0.8)) ** 0.7;
-    const v = Math.min(1, Math.max(core + ring + body, P.spill * (1 - Math.min(1, r))));
-    const k = (i + j * S) * 4; im.data[k] = im.data[k + 1] = im.data[k + 2] = Math.round(v * 255); im.data[k + 3] = 255;
-  }
-  x.putImageData(im, 0, 0); t.needsUpdate = true;
-}
-let beamKey = '';
-// a colour for a temperature (approximation good for 1000-12000 K)
-function kelvin(K, out) {
-  const t = K / 100; let r, g, b;
-  if (t <= 66) { r = 255; g = 99.47 * Math.log(t) - 161.12; b = t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04; }
-  else { r = 329.7 * Math.pow(t - 60, -0.1332); g = 288.12 * Math.pow(t - 60, -0.0755); b = 255; }
-  return out.setRGB(Math.min(255, Math.max(0, r)) / 255, Math.min(255, Math.max(0, g)) / 255, Math.min(255, Math.max(0, b)) / 255, THREE.SRGBColorSpace);
 }
 
 function onWorld(e) { E = e; built = false; room = null; }
@@ -171,10 +153,6 @@ function tick(dt) {
   const I = window.__island; if (!E || !I) return;
   if (!built) { buildRoom(); I.freeze = true; }
   I.noDucks = true; I.noFish = true;
-  // only the room, the river water under the pool and the lights are drawn
-  const water = E.world.group.children.find((o) => o.material && o.material.uniforms && o.material.uniforms.tWaterN);
-  for (const o of E.scene.children) if (o !== room && !o.isLight && o !== spot.target && o !== E.world.group && !(o.isObject3D && o.type === 'Object3D' && o.children.length === 0)) o.visible = false;
-  for (const o of E.world.group.children) o.visible = o === water;
   // the room light: the game's night, scaled
   for (const l of [E.sun, E.sun2]) l.intensity *= 0.0001; // the room is closed: no moon inside
   E.hemi.intensity = P.room * 1.6; E.hemi.color.setRGB(0.75, 0.8, 0.95); E.hemi.groundColor.setRGB(0.3, 0.28, 0.25);
@@ -187,20 +165,7 @@ function tick(dt) {
   if (mv.lengthSq()) { mv.normalize().multiplyScalar(sp); const nx = Math.max(-RW / 2 + 0.4, Math.min(RW / 2 - 0.4, me.x + mv.x)), nz = Math.max(-RD / 2 + 0.4, Math.min(RD / 2 - 0.4, me.z + mv.z)); if (!(nx > POOL.x0 - 0.3 && nx < POOL.x1 + 0.3 && nz > POOL.z0 - 0.3 && nz < POOL.z1 + 0.3)) { me.x = nx; me.z = nz; } }
   const cam = E.camera, eye = new THREE.Vector3(me.x, FL + 1.65, me.z).applyMatrix4(room.matrixWorld);
   cam.position.copy(eye); cam.rotation.set(me.pitch, me.yaw + room.rotation.y, 0, 'YXZ'); cam.updateMatrixWorld();
-  // the torch in the right hand at the chest, its beam following the look with a little lag
-  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
-  me.dir.lerp(look, P.lag > 0 ? 1 - Math.exp(-dt * (2 + (1 - P.lag) * 30)) : 1).normalize();
-  const hand = new THREE.Vector3(0.28, -0.32, -0.15).applyQuaternion(cam.quaternion).add(cam.position);
-  spot.position.copy(hand); spot.target.position.copy(hand).add(me.dir); spot.target.updateMatrixWorld();
-  spot.intensity = on ? P.power : 0; spot.distance = P.range; spot.angle = P.angle * Math.PI / 180; spot.penumbra = P.soft; kelvin(P.kelvin, spot.color);
-  const q = [512, 1024, 2048][P.shadowQ | 0];
-  if (spot.shadow.mapSize.x !== q) { spot.shadow.mapSize.set(q, q); if (spot.shadow.map) { spot.shadow.map.dispose(); spot.shadow.map = null; } }
-  spot.shadow.autoUpdate = on && P.shadows > 0.5; if (on && P.shadows <= 0.5) { spot.shadow.needsUpdate = false; }
-  spot.castShadow = true; // stays on (switching it rebuilds every shader); with the shadows off the map is simply not redrawn
-  const bk = P.ring + ',' + P.spill; if (bk !== beamKey) { beamKey = bk; drawBeam(beamTex); }
-  // the water: the same torch for its own shader (glint and spot on the surface)
-  const ca = Math.cos(spot.angle), ci = Math.cos(spot.angle * (1 - P.soft));
-  U.uFlashP.value.set(hand.x, hand.y, hand.z, on ? P.power * 0.02 : 0); U.uFlashD.value.set(me.dir.x, me.dir.y, me.dir.z, ca); U.uFlashC.value.set(spot.color.r, spot.color.g, spot.color.b, ci);
+  torch.update(dt, cam, on, { params: P });
   // fps
   fpsN++; fpsT += dt; if (fpsT > 0.5) { if (fpsEl) fpsEl.textContent = Math.round(fpsN / fpsT) + ' к/с' + (on ? (P.shadows > 0.5 ? ' · фонарь с тенями' : ' · фонарь без теней') : ' · фонарь выкл.'); fpsN = 0; fpsT = 0; }
 }
@@ -234,6 +199,9 @@ function buildPanel() {
   const pos = el('div', { className: 'btns' });
   for (const [name, x, z, yaw, pitch] of [['У входа', 9, 2, Math.PI / 2, -0.08], ['К берёзе', -2, -0.5, Math.PI / 2 - 0.1, 0.1], ['К воде и камышу', 0, -1.2, 0, -0.3], ['К палатке', -3, 5, Math.PI / 2, -0.15], ['К траве', 10.5, 3.5, Math.PI / 2 + 0.2, -0.45]]) pos.append(el('button', { textContent: name, onclick: () => Object.assign(me, { x, z, yaw, pitch }) }));
   sc.append(el('h3', { textContent: 'Встать' }), pos);
+  const wb = el('div', { className: 'btns' });
+  for (const [name, wx] of [['Ясно', 'clear'], ['Туман', 'fog'], ['Дождь', 'rain'], ['Гроза', 'storm']]) wb.append(el('button', { textContent: name, onclick: () => { const I = window.__island; if (I) I.set(null, wx); } }));
+  sc.append(el('h3', { textContent: 'Погода в комнате' }), wb);
   for (const [title, items] of GROUPS) {
     sc.append(el('h3', { textContent: title }));
     for (const [k, label, min, max, step] of items) {
@@ -255,4 +223,4 @@ function buildPanel() {
 }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', buildPanel); else buildPanel();
 // for checks
-window.__flash = { P, me, setOn, get on() { return on; }, get spot() { return spot; }, get room() { return room; }, redraw: () => drawBeam(beamTex) };
+window.__flash = { P, me, setOn, get on() { return on; }, get spot() { return torch && torch.spot; }, get room() { return room; }, redraw: () => {} };

@@ -197,7 +197,7 @@ gl_Position = projectionMatrix * mvPosition;
 `;
 
 // (0.0.75) the campfire's light, computed in every patched material (it replaced the point light and the painted
-// ground glow: no edge, no stripes on the bumps, no blots in the tent). Two points of the flame, low and high (a soft
+// ground glow: no edge, no stripes on the bumps, no blots in the tent). Five points of the flame (0.0.78; a soft
 // penumbra), intensity / d^1.25 with a smooth cut-off at 14 m, Lambert; thin blades and
 // leaves (FWRAP) are lit from both sides. The tent (uTentA: base centre, on; uTentB: cos, sin of its yaw) shadows it: a
 // path through its dome is blocked, a softer chord softens the edge; from inside, light gets in only through the door
@@ -210,8 +210,12 @@ const FIRELIGHT = `
       // direction); vWN is the object-space normal and was wrong for anything turned (the tent at 90 deg lit only edge-on)
       vec3 Nf = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
       float lit = 0.0;
-      for (int s_ = 0; s_ < 2; s_++) {
-        vec3 Lp = uFireL.xyz + vec3(0.0, s_ == 0 ? -0.3 : 0.35, 0.0);
+      // (0.0.78) five points of the flame (low, high, middle and left / right across the line to the tent) for a smooth
+      // penumbra
+      vec2 sideV = normalize(vec2(-(uTentA.z - uFireL.z), uTentA.x - uFireL.x) + 1e-5);
+      for (int s_ = 0; s_ < 5; s_++) {
+        vec3 off_ = s_ == 0 ? vec3(0.0, -0.3, 0.0) : s_ == 1 ? vec3(0.0, 0.35, 0.0) : s_ == 2 ? vec3(0.0) : s_ == 3 ? vec3(sideV.x, 0.0, sideV.y) * 0.22 : vec3(-sideV.x, 0.0, -sideV.y) * 0.22;
+        vec3 Lp = uFireL.xyz + off_;
         vec3 L = Lp - vWp; float dl = max(length(L), 0.5); L /= dl;
         float ndl = dot(Nf, L);
         #ifdef FWRAP
@@ -225,18 +229,12 @@ const FIRELIGHT = `
           vec3 a0 = vWp - uTentA.xyz, a1 = Lp - uTentA.xyz;
           vec3 P = vec3(a0.x * uTentB.x - a0.z * uTentB.y, a0.y, a0.x * uTentB.y + a0.z * uTentB.x);
           vec3 Q = vec3(a1.x * uTentB.x - a1.z * uTentB.y, a1.y, a1.x * uTentB.y + a1.z * uTentB.x);
-          // (0.0.76) inside the tent? by its real shape (rectangular sections 2 x 1.5 m shrinking with height), the inner
-          // side of the walls by its normal facing in; from inside, light gets in only through the door
           float u_ = clamp(P.y / 1.1, 0.0, 1.0), cs = pow(max(1.0 - pow(u_, 1.8), 0.0), 0.6);
           float kq = max(abs(P.x) / 1.0, abs(P.z) / 0.75);
           vec3 Nl = vec3(Nf.x * uTentB.x - Nf.z * uTentB.y, Nf.y, Nf.x * uTentB.y + Nf.z * uTentB.x);
-          // (0.0.77) the floor: low, within the outline; the gear: deep inside; walls and roof: only if the surface faces the
-          // tent's middle (0, 0.35, 0) - the outer canvas faces out, also up on the roof and in the folds (0.0.76 took any
-          // upward-facing point near the canvas as inside and darkened the top of the front panel)
           bool nearC = P.y > -0.05 && P.y < 1.12 && kq < cs + 0.015;
           bool inside_ = nearC && ((P.y < 0.06 && Nl.y > 0.6) || kq < cs - 0.1 || dot(Nl, P - vec3(0.0, 0.35, 0.0)) < 0.0);
           if (inside_) {
-            // where the path crosses the front panel (z ~ 0.62 m) - inside the door's arch?
             float pass_ = 0.0;
             if (Q.z > 0.62 && P.z < 0.62) {
               vec3 E = P + (Q - P) * ((0.62 - P.z) / (Q.z - P.z));
@@ -245,25 +243,40 @@ const FIRELIGHT = `
             }
             vis = pass_;
           } else {
-            // outside: a path through the dome (an ellipsoid a little inside the canvas) is blocked, the chord's length
-            // softens the edge
-            vec3 A = vec3(0.95, 1.05, 0.71), pl = P / A, ql = Q / A;
-            vec3 dr = ql - pl; float qa = dot(dr, dr), qb = dot(pl, dr), qc = dot(pl, pl) - 1.0, disc = qb * qb - qa * qc;
-            if (disc > 0.0) {
-              float sq = sqrt(disc), t0 = (-qb - sq) / qa, t1 = (-qb + sq) / qa;
-              float ts = 0.1 / dl, ch = (min(t1, 1.0) - max(t0, ts)) * sqrt(qa);
-              float ym = (pl + dr * clamp((t0 + t1) * 0.5, 0.0, 1.0)).y;
-              vis = 1.0 - smoothstep(0.0, 0.12, ch) * step(0.0, ym);
+            // outside: march along the path through the tent's box and test its true shape (rectangular sections
+            // shrinking upward), so the shadow starts at the corners and ridges; a light margin softens the edge
+            vec3 dr = Q - P;
+            vec3 inv = 1.0 / (dr + vec3(1e-5));
+            vec3 t1v = (vec3(-1.02, 0.0, -0.77) - P) * inv, t2v = (vec3(1.02, 1.12, 0.77) - P) * inv;
+            vec3 tmn = min(t1v, t2v), tmx = max(t1v, t2v);
+            float ta = max(max(tmn.x, tmn.y), max(tmn.z, 0.1 / dl)), tb = min(min(tmx.x, tmx.y), min(tmx.z, 1.0));
+            if (ta < tb) {
+              float occ = 0.0;
+              for (int m_ = 0; m_ < 12; m_++) {
+                vec3 X = P + dr * mix(ta, tb, (float(m_) + 0.5) / 12.0);
+                float uu = clamp(X.y / 1.1, 0.0, 1.0), cc = pow(max(1.0 - pow(uu, 1.8), 0.0), 0.6);
+                float kk = max(abs(X.x) / 1.0, abs(X.z) / 0.75);
+                occ = max(occ, smoothstep(cc + 0.02, cc - 0.04, kk) * step(0.0, X.y));
+              }
+              vis = 1.0 - occ;
             }
           }
         }
-        lit += ndl * w_ * w_ / pow(dl, 1.25) * vis * 0.5; // a gentler falloff than the old point light (d^1.6): it had the painted glow on top
+        lit += ndl * w_ * w_ / pow(dl, 1.25) * vis * 0.2; // five points (0.2 each); a gentler falloff than the old point light (d^1.6): it had the painted glow on top
       }
       outgoingLight += diffuseColor.rgb * uFireC * uFireL.w * lit * 0.31831;
     }
   }
 #endif
 `;
+// (0.0.78) the hand torch (a spot light) on thin things - leaves, branch cards, blades: lit from whichever side faces
+// it (a thin leaf lets light through); 0.0.77's demo showed the cards turned away from it as black leaves in mid-air.
+// Only inside the spot-light loop: the sun and the moon light them as before
+const SPOT2 = (() => {
+  const c = THREE.ShaderChunk.lights_fragment_begin, i = c.indexOf('#if ( NUM_SPOT_LIGHTS > 0 )'), j = c.indexOf('#endif', c.indexOf('RE_Direct', i));
+  const part = c.slice(i, j).replace('RE_Direct( directLight, geometryPosition, geometryNormal,', 'RE_Direct( directLight, geometryPosition, (dot(geometryNormal, directLight.direction) < 0.0 ? -geometryNormal : geometryNormal),');
+  return c.slice(0, i) + part + c.slice(j);
+})();
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
   if (['grass', 'reed', 'flower', 'bankbush', 'forest', 'forestfol', 'leaf', 'leafI', 'foliage', 'bushfol', 'algae'].includes(key) || key.startsWith('imp')) mat.defines.FWRAP = '';
@@ -279,6 +292,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
     if (defs.NOFLIP !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', ''));
+    if (mat.defines.FWRAP !== undefined || mat.defines.FOLI !== undefined || mat.defines.LEAF !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', SPOT2);
     sh.vertexShader = `attribute float sway;\n#ifdef CLIFF\nattribute vec2 aCl;\nvarying vec2 vCl;\n#endif\nuniform float uTime, uWind, uAmp, uOpen, uCampOn;\nuniform vec4 uCampA, uCampB, uPhA, uPhB, uPhG;\nuniform vec2 uWindDir;\nuniform sampler2D tNoise;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n` + (mat.defines.WIND2 !== undefined ? W2HEAD : '') +
       sh.vertexShader.replace('#include <project_vertex>', PROJ);
     sh.fragmentShader = `uniform vec4 uFireL, uTentA;\nuniform vec3 uFireC;\nuniform vec2 uTentB;\nuniform sampler2D tNoise;\nuniform vec2 uCloudOff;\nuniform float uCover, uSunVis, uWet, uSunOcc, uDark, uFogSky, uFogNear, uFogFar, uTime;\nuniform vec3 uSunDir, uZen, uHor, uGlow, uSkyFog, uSunCol, uAmb, uHaze, uMtnK;\nvarying vec3 vWp;\nvarying vec3 vWN;\nvarying float vGust;\n#ifdef CLIFF\nvarying vec2 vCl;\n#endif\n` + CLOUD + SKYFN +
@@ -746,8 +760,8 @@ export function rainMaterial() {
     uniforms: U, transparent: true, depthWrite: false, fog: false,
     vertexShader: /* glsl */`
       attribute vec3 seed; attribute float tip;
-      uniform float uTime, uWind, uRain; uniform vec2 uWindDir; uniform vec3 uCam;
-      varying float vA;
+      uniform float uTime, uWind, uRain; uniform vec2 uWindDir; uniform vec3 uCam; uniform vec4 uFlashP, uFlashD;
+      varying float vA; varying float vB;
       void main(){
         vec3 box = vec3(36.0, 22.0, 36.0);
         vec3 slant = normalize(vec3(uWindDir.x*(0.15+uWind*0.5), -1.0, uWindDir.y*(0.15+uWind*0.5)));
@@ -758,11 +772,14 @@ export function rainMaterial() {
         p.y = uCam.y - 6.0 + y;
         p -= slant * tip * (0.45 + seed.y*0.3);
         vA = (1.0 - tip*0.7) * smoothstep(box.y, box.y - 3.0, y);
+        // (0.0.78) a drop in the torch's beam glitters, the more the nearer
+        vB = 0.0;
+        if (uFlashP.w > 0.001) { vec3 lf = p - uFlashP.xyz; float df = length(lf); vB = smoothstep(uFlashD.w, mix(uFlashD.w, 1.0, 0.5), dot(lf / df, uFlashD.xyz)) * uFlashP.w * 6.0 / (1.0 + df * df * 0.25) * (0.6 + 0.8 * fract(seed.x * 91.7 + seed.z * 13.3)); }
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */`
-      uniform float uRain, uFlash; uniform vec3 uAmb; varying float vA;
-      void main(){ vec3 c = uAmb*1.6 + 0.12 + uFlash*0.6; gl_FragColor = vec4(c, vA * 0.38 * min(1.0, uRain*1.5));
+      uniform float uRain, uFlash; uniform vec3 uAmb; uniform vec4 uFlashC; varying float vA; varying float vB;
+      void main(){ vec3 c = uAmb*1.6 + 0.12 + uFlash*0.6 + uFlashC.rgb * vB * 2.0; gl_FragColor = vec4(c, min(1.0, vA * (0.38 + vB) * min(1.0, uRain*1.5)));
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
       }`,

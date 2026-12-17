@@ -222,7 +222,11 @@ export function createAudio() {
   // frogs sit at fixed places at the water (set from the world); pan and loudness come from the listener position
   let frogs = Array.from({ length: 6 }, () => ({ x: 0, z: 0, f0: 120 + R() * 70, rate: 6.5 + R() * 4, form: 1100 + R() * 600 }));
   let chorusUntil = 0, quietUntil = 0, lis = { x: 0, z: 0, yaw: 0 };
-  function setFrogs(pts) { frogs = pts.map(([x, z]) => ({ x, z, f0: 120 + R() * 70, rate: 6.5 + R() * 4, form: 1100 + R() * 600 })); }
+  function setFrogs(pts) { frogs = pts.map(([x, z]) => ({ x, z, f0: 120 + R() * 70, rate: 6.5 + R() * 4, form: 1100 + R() * 600, q: 0 })); }
+  // (0.0.78) a frog in the torch's beam falls silent for a few seconds
+  function hushFrogs(lit) { if (!ac) return; const now = ac.currentTime; for (const fr of frogs) if (lit(fr.x, fr.z)) fr.q = now + 4 + R() * 4; }
+  // the torch's switch: a short click
+  function click(on) { if (!ac) return; const t = ac.currentTime; noiseBurst(t, 0.018, 'highpass', on ? 2600 : 2100, 0.8, 0.22); noiseBurst(t + 0.012, 0.02, 'bandpass', on ? 1400 : 1100, 2, 0.12); }
   const frogAt = (fr, vol) => {
     const dx = fr.x - lis.x, dz = fr.z - lis.z, d = Math.hypot(dx, dz) + 0.5;
     const rx = Math.cos(lis.yaw), rz = -Math.sin(lis.yaw), pan = Math.max(-0.9, Math.min(0.9, (dx * rx + dz * rz) / d));
@@ -282,18 +286,18 @@ export function createAudio() {
     if (s.lis) lis = s.lis;
     if (now > nextFrog && frogs.length) {
       // night: chorus — one frog starts, others answer; silences between bouts. Day: rare single voices.
-      const pick = () => frogs[Math.floor(R() * frogs.length)];
+      const awake = frogs.filter((f) => !(f.q > now)), pick = () => (awake.length ? awake[Math.floor(R() * awake.length)] : null);
       if (s.frogs > 0.05 && now > quietUntil) {
         if (now > chorusUntil && R() < 0.4) chorusUntil = now + 8 + R() * 20 * s.frogs;
         const inChorus = now < chorusUntil;
         if (inChorus || R() < s.frogs * 0.5) {
-          frogAt(pick(), 1.2 * s.frogs * hush);
-          if (inChorus && R() < 0.65) { const f2 = pick(); setTimeout(() => { if (ac) frogAt(f2, 1.2 * s.frogs * hush); }, 250 + R() * 900); }
+          const f1 = pick(); if (f1) frogAt(f1, 1.2 * s.frogs * hush);
+          if (inChorus && R() < 0.65) { const f2 = pick(); if (f2) setTimeout(() => { if (ac && !(f2.q > ac.currentTime)) frogAt(f2, 1.2 * s.frogs * hush); }, 250 + R() * 900); }
         }
         if (!inChorus && R() < 0.12) quietUntil = now + 6 + R() * 14;
         nextFrog = now + (inChorus ? 0.7 + R() * 1.4 : 2 + R() * 5);
       } else if (s.frogDay > 0.05) {
-        frogAt(pick(), 0.6 * s.frogDay); if (R() < 0.4) { const f2 = pick(); setTimeout(() => { if (ac) frogAt(f2, 0.5 * s.frogDay); }, 600 + R() * 1200); }
+        { const f1 = pick(); if (f1) frogAt(f1, 0.6 * s.frogDay); } if (R() < 0.4) { const f2 = pick(); if (f2) setTimeout(() => { if (ac) frogAt(f2, 0.5 * s.frogDay); }, 600 + R() * 1200); }
         nextFrog = now + 20 + R() * 20;
       } else nextFrog = now + 1;
     }
@@ -324,5 +328,5 @@ export function createAudio() {
     else fireSt.next = now + 0.2;
   }
   function suspend(v) { if (!ac) return; v ? ac.suspend() : ac.resume(); }
-  return { init, update, splash, thunder, step, fireSound, suspend, setFrogs, quack, get on() { return !!ac; } };
+  return { init, update, splash, thunder, step, fireSound, suspend, setFrogs, hushFrogs, click, quack, get on() { return !!ac; } };
 }

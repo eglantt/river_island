@@ -541,7 +541,7 @@ export function buildWorld(seed, Q) {
   };
   const deadTint = new THREE.Color(1.32, 1.3, 1.26);
   // grow a skeleton for a species at local origin (base), returns {nodes, height}
-  function skeleton(kind, base, lean) {
+  function skeleton(kind, base, lean, tilt = false) {
     const S = SPEC[kind], hR = R(), height = HOVR || S.h[0] + hR * (S.h[1] - S.h[0]);
     const trunk = []; let p = base.clone(), d = lean.clone();
     const tl = height * S.trunkF * (kind === 'willow' || kind === 'oak' ? 0.85 + R() * 0.3 : 1), ns = Math.max(3, Math.round(tl / 0.4));
@@ -556,7 +556,10 @@ export function buildWorld(seed, Q) {
       env = (x, y, z) => y > height * 0.35 && blobs.some(([bx, by, bz, br]) => (x - bx) ** 2 + (y - by) ** 2 + (z - bz) ** 2 < br * br);
     }
     const ext = height * 0.75, ox = base.x + lean.x * height * 0.4, oz = base.z + lean.z * height * 0.4;
-    const pts = samplePts(R, S.nPts, [-ext, 0, -ext, ext, height, ext], (x, y, z) => env(x, y, z, height)).map((q) => q.add(new V3(ox, base.y, oz)));
+    // (0.0.78) a tree given its own lean (the birch leaning out over the cliff) grows its crown along the trunk: the
+    // crown's volume is tilted with it (it was upright, offset, and the crown hung back from the lean)
+    const qT = tilt ? new THREE.Quaternion().setFromUnitVectors(new V3(0, 1, 0), lean) : null;
+    const pts = samplePts(R, S.nPts, [-ext, 0, -ext, ext, height, ext], (x, y, z) => env(x, y, z, height)).map((q) => (qT ? q.applyQuaternion(qT).add(base.clone().setY(base.y)) : q.add(new V3(ox, base.y, oz))));
     const nodes = growSkeleton({ R, trunk, pts, step: S.step, di: S.di, dk: S.dk, maxIter: 220, maxNodes: 4500, persist: S.persist, kink: S.kink, elbowP: S.elbowP, elbow: S.elbow, maxKids: S.maxKids, trop: S.trop });
     return { nodes, height, S };
   }
@@ -639,7 +642,7 @@ export function buildWorld(seed, Q) {
     const g0 = H(x, z), base = new V3(x, g0 - 0.3, z);
     const la = R() * Math.PI * 2, lt = kind === 'willow' ? 0.12 + R() * 0.12 : kind === 'dead' ? 0.1 + R() * 0.15 : 0.05 * R();
     const lean = leanO ? leanO.clone().normalize() : new V3(Math.sin(lt) * Math.cos(la), Math.cos(lt), Math.sin(lt) * Math.sin(la)).normalize();
-    const { nodes, height, S } = skeleton(kind, base, lean);
+    const { nodes, height, S } = skeleton(kind, base, lean, !!leanO && leanO.y < 0.999 * leanO.length());
     if (kind === 'dead') breakLimbs(nodes, 4 + Math.floor(R() * 3));
     pipeRadii(nodes, S.rTip, S.rBase);
     nodes.forEach((nd) => { if (nd.broken) nd.r = nodes[nd.parent].r * 0.85; });
