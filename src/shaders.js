@@ -230,7 +230,11 @@ const FIRELIGHT = `
           float u_ = clamp(P.y / 1.1, 0.0, 1.0), cs = pow(max(1.0 - pow(u_, 1.8), 0.0), 0.6);
           float kq = max(abs(P.x) / 1.0, abs(P.z) / 0.75);
           vec3 Nl = vec3(Nf.x * uTentB.x - Nf.z * uTentB.y, Nf.y, Nf.x * uTentB.y + Nf.z * uTentB.x);
-          bool inside_ = P.y > -0.05 && P.y < 1.12 && (kq < cs - 0.03 || (kq < cs + 0.015 && (dot(Nl.xz, P.xz) < 0.0 || Nl.y > 0.6)));
+          // (0.0.77) the floor: low, within the outline; the gear: deep inside; walls and roof: only if the surface faces the
+          // tent's middle (0, 0.35, 0) - the outer canvas faces out, also up on the roof and in the folds (0.0.76 took any
+          // upward-facing point near the canvas as inside and darkened the top of the front panel)
+          bool nearC = P.y > -0.05 && P.y < 1.12 && kq < cs + 0.015;
+          bool inside_ = nearC && ((P.y < 0.06 && Nl.y > 0.6) || kq < cs - 0.1 || dot(Nl, P - vec3(0.0, 0.35, 0.0)) < 0.0);
           if (inside_) {
             // where the path crosses the front panel (z ~ 0.62 m) - inside the door's arch?
             float pass_ = 0.0;
