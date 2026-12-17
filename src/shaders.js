@@ -288,7 +288,8 @@ const SPOT2 = (() => {
       tSpot_ += rS_.directDiffuse;
     #else
       #ifdef TBOOST
-        directLight.color *= 3.5;
+        // (0.0.84) only off at a distance (x1 within ~4 m, x3.5 from ~12 m): under the feet it blew the grass cards out
+        directLight.color *= mix(1.0, 3.5, smoothstep(4.0, 12.0, length(geometryPosition)));
       #endif
       #ifdef TVERT
         // (0.0.83) cattail and the grass cards: their normals point up (even light by day), but the torch shines
