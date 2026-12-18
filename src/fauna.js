@@ -2,26 +2,10 @@ import * as THREE from 'three';
 import { rng } from './noise.js';
 import { flockWingGeo } from './gull.js';
 import { patch, U } from './shaders.js';
+import { BF_SPECIES, BF_SIZE, BF_TINT, butterflyAtlas, bfWingGeo, bfBodyGeo, DF_KINDS, dragonflyWingAtlas, dfWingQuad, dragonflyBody } from './insects.js';
 
 const V = THREE.Vector3;
-const _m = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
-
-function wingTexture() {
-  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
-  // wing occupies z (canvas y: 0 = body .. 128 = tip), x (canvas x: front at 0)
-  g.fillStyle = '#fff';
-  g.beginPath(); g.moveTo(64, 0); g.bezierCurveTo(10, 30, 6, 110, 40, 122); g.bezierCurveTo(70, 128, 80, 70, 64, 0); g.fill();
-  g.beginPath(); g.moveTo(64, 0); g.bezierCurveTo(124, 18, 124, 92, 96, 100); g.bezierCurveTo(78, 104, 70, 50, 64, 0); g.fill();
-  g.globalCompositeOperation = 'source-atop';
-  g.strokeStyle = 'rgba(20,16,12,.9)'; g.lineWidth = 12;
-  g.beginPath(); g.moveTo(64, 0); g.bezierCurveTo(10, 30, 6, 110, 40, 122); g.bezierCurveTo(70, 128, 80, 70, 64, 0); g.stroke();
-  g.beginPath(); g.moveTo(64, 0); g.bezierCurveTo(124, 18, 124, 92, 96, 100); g.stroke();
-  g.fillStyle = 'rgba(20,16,12,.85)'; [[38, 78, 7], [30, 100, 5], [96, 62, 6]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
-  g.fillStyle = 'rgba(255,255,255,.9)'; [[30, 112, 3], [44, 116, 2.5], [104, 80, 3]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
-  const grad = g.createLinearGradient(0, 0, 0, 128); grad.addColorStop(0, 'rgba(40,30,20,.55)'); grad.addColorStop(0.3, 'rgba(40,30,20,0)');
-  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-}
+const _m = new THREE.Matrix4(), _n = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
 
 export function createFauna(world, Q, scene) {
   const R = rng(777), { H, islandE, flowerPts, reedPts, irx, irz, zc0, mz } = world;
@@ -49,25 +33,39 @@ export function createFauna(world, Q, scene) {
   };
   // ---------- butterflies ----------
   const NB = Q.bf;
-  const wingGeo = new THREE.PlaneGeometry(1, 1); wingGeo.rotateX(-Math.PI / 2); wingGeo.translate(0, 0, 0.5);
-  const wingMat = new THREE.MeshLambertMaterial({ map: wingTexture(), alphaTest: 0.5, side: THREE.DoubleSide });
-  const bWings = new THREE.InstancedMesh(wingGeo, wingMat, NB * 2); bWings.frustumCulled = false;
-  const pal = ['#ffd94a', '#f2f2ea', '#ff8a3d', '#8fb8ff', '#ffb0e0', '#fff27a'].map((h) => new THREE.Color(h));
+  // (0.0.94) drawn by code in insects.js: 5 species of our parts (brimstone, cabbage white, peacock, small tortoiseshell,
+  // common blue), the wing outline traced from the user's silhouette, upper and under sides; fore and hind wings beat a
+  // little apart. One instanced mesh per wing (fore/hind, right/left: the left built mirrored, no negative scales) and
+  // one for the bodies (greys tinted per species); the species' column of the atlas comes per instance (aSp)
+  const bfMat = new THREE.MeshLambertMaterial({ map: butterflyAtlas(), alphaTest: 0.5, side: THREE.FrontSide });
+  bfMat.onBeforeCompile = (sh) => { sh.vertexShader = 'attribute float aSp;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv.x += aSp * 0.2;'); };
+  bfMat.customProgramCacheKey = () => 'bfwing';
+  const bfSp = new Float32Array(NB);
+  const bfWingMeshes = [['fore', 1], ['fore', -1], ['hind', 1], ['hind', -1]].map(([part, side]) => {
+    const g = bfWingGeo(part, side); g.setAttribute('aSp', new THREE.InstancedBufferAttribute(bfSp, 1));
+    const m = new THREE.InstancedMesh(g, bfMat, NB); m.frustumCulled = false; group.add(m); return { m, fore: part === 'fore', side };
+  });
+  const bBody = new THREE.InstancedMesh(bfBodyGeo(), new THREE.MeshLambertMaterial({ vertexColors: true }), NB); bBody.frustumCulled = false; bBody.name = 'bfBody'; group.add(bBody);
   const bf = [];
   for (let i = 0; i < NB; i++) {
-    const c = pal[i % pal.length].clone().multiplyScalar(1.3);
-    bWings.setColorAt(i * 2, c); bWings.setColorAt(i * 2 + 1, c);
-    bf.push({ p: randAir(0.4, 1.5), v: new V(), tgt: randAir(0.4, 1.5), rest: 0, s: 0, ph: R() * 10, size: 0.065 + R() * 0.03, flower: false, yaw: 0 });
+    const sp = i % BF_SPECIES.length, k = BF_SPECIES[sp]; bfSp[i] = sp; bBody.setColorAt(i, new THREE.Color(BF_TINT[k]));
+    // the cell size (m): the wing reaches 195 px of 256; a fifth over the real size, so they read at a distance
+    const S = BF_SIZE[k] * 1.2 * (0.9 + R() * 0.2) / 2 * 256 / 195;
+    bf.push({ p: randAir(0.4, 1.5), v: new V(), tgt: randAir(0.4, 1.5), rest: 0, s: 0, ph: R() * 10, S, flower: false, yaw: 0 });
   }
-  group.add(bWings);
-  const bBody = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.04, 1, 4).rotateZ(Math.PI / 2), new THREE.MeshLambertMaterial({ color: '#2a2018' }), NB); bBody.frustumCulled = false; group.add(bBody);
 
   // ---------- dragonflies ----------
   const ND = Q.df;
-  const dBody = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.025, 1, 5).rotateZ(Math.PI / 2).translate(-0.1, 0, 0), new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: '#0a1a1a' }), ND); dBody.frustumCulled = false;
-  const dw = new THREE.PlaneGeometry(1, 1); dw.rotateX(-Math.PI / 2); dw.translate(0, 0, 0.5);
-  const dWings = new THREE.InstancedMesh(dw, new THREE.MeshBasicMaterial({ color: '#dfeff7', transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false }), ND * 4); dWings.frustumCulled = false;
-  const dPal = ['#1d6f8f', '#2a8a5a', '#a33b2a', '#3a5fb0'].map((h) => new THREE.Color(h));
+  // (0.0.94) the models of insects.js: big eyes, thorax, a 10-segment abdomen; four kinds (blue, red, green, olive), their
+  // wings with the vein net drawn by code (clear, amber at the base, brown bands, smoky). A body mesh per kind, two wing
+  // meshes (fore, hind; both sides, the left mirrored - double-sided, so the mirror does no harm); the kind's row of the
+  // wing atlas per instance (aKind)
+  const LD = 0.07, dKind = new Float32Array(ND * 2);
+  const dwMat = new THREE.MeshBasicMaterial({ map: dragonflyWingAtlas(), transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  dwMat.onBeforeCompile = (sh) => { sh.vertexShader = 'attribute float aKind;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv.y -= aKind * 0.25;'); };
+  dwMat.customProgramCacheKey = () => 'dfwing';
+  const dWingM = [true, false].map((fore) => { const g = dfWingQuad(0, fore, 0.62); g.setAttribute('aKind', new THREE.InstancedBufferAttribute(dKind, 1)); const m = new THREE.InstancedMesh(g, dwMat, ND * 2); m.frustumCulled = false; group.add(m); return m; });
+  const dBodyM = DF_KINDS.map((_, k) => { const src = dragonflyBody(k, 1), n = Math.max(1, Math.ceil((ND - k) / DF_KINDS.length)); const m = new THREE.InstancedMesh(src.geometry, src.material, n); m.frustumCulled = false; m.name = 'dfBody'; for (let j = 0; j < n; j++) m.setMatrixAt(j, new THREE.Matrix4().makeScale(1e-4, 1e-4, 1e-4)); group.add(m); return m; });
   const df = [];
   const waterSpot = () => {
     for (let t = 0; t < 80; t++) {
@@ -76,8 +74,7 @@ export function createFauna(world, Q, scene) {
     }
     return reedPts.length ? reedPts[Math.floor(R() * reedPts.length)].clone() : new V(irx, 1, zc0);
   };
-  for (let i = 0; i < ND; i++) { dBody.setColorAt(i, dPal[i % 4]); df.push({ p: waterSpot(), v: new V(), tgt: waterSpot(), hover: R() * 2, s: 0, yaw: R() * 6, ph: R() * 10 }); }
-  group.add(dBody, dWings);
+  for (let i = 0; i < ND; i++) { dKind[i * 2] = dKind[i * 2 + 1] = i % DF_KINDS.length; df.push({ p: waterSpot(), v: new V(), tgt: waterSpot(), hover: R() * 2, s: 0, yaw: R() * 6, ph: R() * 10 }); }
 
   // ---------- birds / bats ----------
   const NBird = 14;
@@ -161,10 +158,11 @@ export function createFauna(world, Q, scene) {
       const b = bf[i], want = i < NB * env.bfly;
       if (want && b.s <= 0) { b.p.copy(randAir(0.3, 1.2)); b.tgt.copy(randAir(0.4, 1.6)); }
       b.s = Math.min(1, Math.max(0, b.s + (want ? dt * 0.6 : -dt * 0.5)));
-      let flap;
+      let flap, flapH;
       if (b.rest > 0) {
         b.rest -= dt; b.v.multiplyScalar(0.8);
-        flap = 1.35 + (Math.sin(t * 0.9 + b.ph) > 0.6 ? -1.0 : 0.12 * Math.sin(t * 2 + b.ph));
+        // resting: wings closed over the back, now and then opened slowly
+        flap = flapH = 1.45 + (Math.sin(t * 0.9 + b.ph) > 0.6 ? -1.1 : 0.05 * Math.sin(t * 2 + b.ph));
         if (b.rest <= 0 || !want) { b.rest = 0; pickB(b, 0.6); }
       } else {
         if (!want) b.tgt.set(b.p.x + 3, b.p.y + 6, b.p.z);
@@ -173,18 +171,19 @@ export function createFauna(world, Q, scene) {
         b.v.lerp(tmpV, Math.min(1, dt * 3)); b.p.addScaledVector(b.v, dt);
         const g = H(b.p.x, b.p.z); if (b.p.y < Math.max(g, 0) + 0.12) b.p.y = Math.max(g, 0) + 0.12;
         if (tentPush(b.p, 0.25)) b.v.multiplyScalar(0.5); // (0.0.91) round the tent, not through it
-        flap = 0.1 + 1.2 * (0.5 + 0.5 * Math.sin(t * 15 + b.ph));
+        // a beat from a little below level to nearly closed above the back; the hind wings a touch behind
+        flap = -0.35 + 1.75 * (0.5 + 0.5 * Math.sin(t * 15 + b.ph)); flapH = -0.3 + 1.6 * (0.5 + 0.5 * Math.sin(t * 15 + b.ph - 0.35));
         if (d < 0.14) {
           if (b.flower && want) { b.rest = 2 + R() * 5; b.p.copy(b.tgt); }
           else pickB(b, 0.55);
         }
       }
       const yaw = b.rest > 0 ? b.yaw : (b.yaw = Math.atan2(-b.v.z, b.v.x));
-      const sc = b.size * b.s;
-      setWing(bWings, i * 2, b.p, yaw, 0, 1, flap, sc); setWing(bWings, i * 2 + 1, b.p, yaw, 0, -1, flap, sc);
-      _e.set(0, yaw, 0); _q.setFromEuler(_e); _m.compose(b.p, _q, _s.set(b.size * 0.9 * b.s, b.size * 0.12 * b.s + 1e-4, b.size * 0.12 * b.s + 1e-4)); bBody.setMatrixAt(i, _m);
+      const sc = b.S * b.s + 1e-5;
+      _e.set(0, yaw, 0); _q.setFromEuler(_e); _m.compose(b.p, _q, _s.set(sc, sc, sc)); bBody.setMatrixAt(i, _m);
+      for (const w of bfWingMeshes) { _l.makeRotationX(-w.side * (w.fore ? flap : flapH)); _p.copy(b.p); w.m.setMatrixAt(i, _l.premultiply(_m)); }
     }
-    bWings.instanceMatrix.needsUpdate = true; bBody.instanceMatrix.needsUpdate = true;
+    for (const w of bfWingMeshes) w.m.instanceMatrix.needsUpdate = true; bBody.instanceMatrix.needsUpdate = true;
 
     // dragonflies
     for (let i = 0; i < ND; i++) {
@@ -206,12 +205,19 @@ export function createFauna(world, Q, scene) {
         d.yaw = Math.atan2(-d.v.z, d.v.x);
         if (dist < 0.08) { d.hover = 0.5 + R() * 2.4; if (cam && d.p.distanceTo(cam) < 3) d.hover += 1.5; d.v.set(0, 0, 0); }
       }
-      const sc = d.s;
-      _e.set(0, d.yaw, 0); _q.setFromEuler(_e); _m.compose(d.p, _q, _s.set(0.075 * sc + 1e-4, 0.075 * sc + 1e-4, 0.075 * sc + 1e-4)); dBody.setMatrixAt(i, _m);
-      const fl = 0.15 + 0.35 * Math.sin(t * 95 + i * 1.7);
-      for (let k = 0; k < 4; k++) setWing(dWings, i * 4 + k, d.p, d.yaw, 0, k % 2 ? -1 : 1, k < 2 ? fl : -fl * 0.8, 0.048 * sc + 1e-4, k < 2 ? 0.006 : -0.008, 0.22);
+      const sc = LD * d.s + 1e-5;
+      _e.set(0, d.yaw, 0); _q.setFromEuler(_e); _m.compose(d.p, _q, _s.set(sc, sc, sc));
+      dBodyM[i % DF_KINDS.length].setMatrixAt(Math.floor(i / DF_KINDS.length), _m);
+      // the fore and hind pairs beat out of step; wings set on the thorax, the fore ones swept a little forward
+      for (let f = 0; f < 2; f++) {
+        const fl = 0.15 + 0.35 * Math.sin(t * 95 + i * 1.7 + f * 2.2), x = f ? 0.15 : 0.24, sw = f ? -0.18 : 0.12;
+        for (const side of [1, -1]) {
+          _l.makeTranslation(x, 0.05, side * 0.02).multiply(_n.makeRotationY(side * sw)).multiply(_n.makeRotationX(-side * fl)).multiply(_n.makeScale(1, 1, side));
+          dWingM[f].setMatrixAt(i * 2 + (side > 0 ? 0 : 1), _l.premultiply(_m));
+        }
+      }
     }
-    dBody.instanceMatrix.needsUpdate = true; dWings.instanceMatrix.needsUpdate = true;
+    for (const m of dBodyM) m.instanceMatrix.needsUpdate = true; for (const m of dWingM) m.instanceMatrix.needsUpdate = true;
 
     // birds by day, bats at night
     const bats = env.bats > env.birds;

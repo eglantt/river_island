@@ -291,6 +291,10 @@ vec4 mvPosition = vec4(transformed, 1.0);
     float ro = uPit.x - 0.06;
     float fp = length(instanceMatrix[0].xyz) * float(PITK) + length(instanceMatrix[1].xyz) * 0.12;
     float fk = clamp((dP - ro) / max(fp, 0.001), 0.0, 1.0);
+    // (0.0.94) the tent the same way: a tuft whose edge would reach through a wall (+5 cm) is narrowed or hidden (the
+    // wide cards rooted just outside came in through the side walls)
+    { vec2 q = abs(l) - (uCampB.zw - 0.05); float dT = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+      float fkT = clamp(dT / max(fp, 0.001), 0.0, 1.0); if (dT < 0.0 || fkT < 0.5) inTent = true; fk = min(fk, fkT); }
     bool inPit = dP < ro || fk < 0.5;
     if (inTent || inPit) mvPosition.y -= 5.0;
     else { // (0.0.87) trodden round the pit: half height at the stones, full by uPit.y
