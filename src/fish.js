@@ -22,13 +22,16 @@ export function createFish(world, Q, scene) {
   const tint = (m) => {
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uFishFog = fog;
+      // (0.0.93) the ground fog and the night fog (0.0.85 / 0.0.92) need their uniforms here: the fixed cache key below kept
+      // the program from being rebuilt when main.js's fogMats() added them, so the fish took only the far fog: dark shapes
+      for (const k of ['uHF', 'uHFS', 'uHFW', 'uNFog', 'uNFogC', 'uHFL']) sh.uniforms[k] = U[k];
       sh.vertexShader = 'varying float vFishY;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n  vFishY = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).y;');
       sh.fragmentShader = 'varying float vFishY; uniform vec3 uFishFog;\n' + sh.fragmentShader.replace('#include <tonemapping_fragment>',
         `  { float d = max(-vFishY, 0.0), k = d < 0.1 ? d * 1.5 : (d < 0.5 ? 0.15 + (d - 0.1) * 0.625 : min(0.75, 0.4 + (d - 0.5) * 0.6));
     gl_FragColor.rgb = mix(gl_FragColor.rgb, uFishFog, k); }
 #include <tonemapping_fragment>`);
     };
-    m.customProgramCacheKey = () => 'fishtint';
+    m.customProgramCacheKey = () => 'fishtint-hf';
     return m;
   };
   const NC = 8, NR = 4, LC = 0.5, LR = 0.25;   // roach: 3 living by the island + 1 that leaps near the player

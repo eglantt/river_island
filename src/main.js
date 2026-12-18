@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.92 alpha';
+const VERSION = '0.0.93 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -674,6 +674,8 @@ function fogMats() {
       if (m.isShaderMaterial) { if (m.uniforms && !m.uniforms.uHF) { m.uniforms.uHF = U.uHF; m.uniforms.uHFS = U.uHFS; m.uniforms.uHFW = U.uHFW; m.uniforms.uNFog = U.uNFog; m.uniforms.uNFogC = U.uNFogC; m.uniforms.uHFL = U.uHFL; } continue; }
       const prev = m.onBeforeCompile;
       if (prev && prev.toString().includes('uHFW')) continue; // patch() already adds them
+      // (0.0.93) a material with its own program cache key would keep its old program (no rebuild, no uniforms): mark the key
+      if (Object.prototype.hasOwnProperty.call(m, 'customProgramCacheKey')) { const ck = m.customProgramCacheKey; m.customProgramCacheKey = function () { return ck.call(this) + '|hf'; }; }
       m.onBeforeCompile = function (sh, r) { if (prev) prev.call(this, sh, r); sh.uniforms.uHF = U.uHF; sh.uniforms.uHFS = U.uHFS; sh.uniforms.uHFW = U.uHFW; sh.uniforms.uNFog = U.uNFog; sh.uniforms.uNFogC = U.uNFogC; sh.uniforms.uHFL = U.uHFL; };
       m.needsUpdate = true;
     }
