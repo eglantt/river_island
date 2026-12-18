@@ -9,15 +9,17 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure
 document.body.style.margin = 0; document.body.appendChild(renderer.domElement);
 const atlasB = butterflyAtlas(), atlasD = dragonflyWingAtlas();
 
+let BG = '#f4f3f0';
 function scene0() {
-  const s = new THREE.Scene(); s.background = new THREE.Color('#f4f3f0');
+  const s = new THREE.Scene(); s.background = new THREE.Color(BG);
   s.add(new THREE.HemisphereLight('#ffffff', '#d8d4cc', 1.6));
   const d = new THREE.DirectionalLight('#ffffff', 1.8); d.position.set(0.3, 1, 0.5); s.add(d);
   return s;
 }
 function shot(s, cam) { renderer.render(s, cam); return renderer.domElement.toDataURL('image/jpeg', 0.93); }
 
-window.render = (mode) => {
+window.render = (mode, bg) => {
+  BG = bg || '#f4f3f0';
   const s = scene0();
   if (mode === 'bf_top' || mode === 'bf_under') {
     const under = mode === 'bf_under';
@@ -45,18 +47,18 @@ window.render = (mode) => {
   }
   if (mode === 'df_top') {
     DF_KINDS.forEach((k, i) => {
-      const m = dragonflyModel(i, atlasD, 0.07); m.rotation.y = Math.PI / 2; m.position.set((i - 1.5) * 0.095, 0, 0); s.add(m);
+      const m = dragonflyModel(i, atlasD, 0.07); m.rotation.y = Math.PI / 2; m.position.set((i - 1.5) * 0.125, 0, 0); s.add(m);
     });
-    const cam = new THREE.OrthographicCamera(-0.2, 0.2, 0.1125, -0.1125, 0.01, 10); cam.position.set(0, 1, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0.01);
+    const cam = new THREE.OrthographicCamera(-0.25, 0.25, 0.14, -0.14, 0.01, 10); cam.position.set(0, 1, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0.01);
     return shot(s, cam);
   }
   if (mode === 'df_side') {
     DF_KINDS.forEach((k, i) => {
-      const m = dragonflyModel(i, atlasD, 0.07); m.rotation.set(0.2, 0.6 + i * 0.5, 0); m.position.set((i - 1.5) * 0.12, 0, 0);
+      const m = dragonflyModel(i, atlasD, 0.07); m.rotation.set(0.2, 0.6 + i * 0.5, 0); m.position.set((i - 1.5) * 0.14, 0, 0);
       m.userData.wings.forEach((w, j) => { w.rotation.x = (j % 2 ? 1 : -1) * (j < 2 ? 0.25 : -0.1); });
       s.add(m);
     });
-    const cam = new THREE.PerspectiveCamera(30, W / H, 0.01, 10); cam.position.set(0, 0.13, 0.44); cam.lookAt(0, -0.005, 0);
+    const cam = new THREE.PerspectiveCamera(30, W / H, 0.01, 10); cam.position.set(0, 0.15, 0.5); cam.lookAt(0, -0.005, 0);
     return shot(s, cam);
   }
   if (mode === 'atlas') {

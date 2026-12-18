@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { rng } from './noise.js';
 import { flockWingGeo } from './gull.js';
 import { patch, U } from './shaders.js';
-import { BF_SPECIES, BF_SIZE, BF_TINT, butterflyAtlas, bfWingGeo, bfBodyGeo, DF_KINDS, dragonflyWingAtlas, dfWingQuad, dragonflyBody } from './insects.js';
+import { BF_SPECIES, BF_SIZE, BF_TINT, butterflyAtlas, bfWingGeo, bfBodyGeo, DF_KINDS, DF_WING, dfWingMaterial, dragonflyWingAtlas, dfWingQuad, dragonflyBody } from './insects.js';
 
 const V = THREE.Vector3;
 const _m = new THREE.Matrix4(), _n = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
@@ -61,10 +61,10 @@ export function createFauna(world, Q, scene) {
   // meshes (fore, hind; both sides, the left mirrored - double-sided, so the mirror does no harm); the kind's row of the
   // wing atlas per instance (aKind)
   const LD = 0.07, dKind = new Float32Array(ND * 2);
-  const dwMat = new THREE.MeshBasicMaterial({ map: dragonflyWingAtlas(), transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  const dwMat = dfWingMaterial(dragonflyWingAtlas()); // (0.0.95) lit, milky white
   dwMat.onBeforeCompile = (sh) => { sh.vertexShader = 'attribute float aKind;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv.y -= aKind * 0.25;'); };
   dwMat.customProgramCacheKey = () => 'dfwing';
-  const dWingM = [true, false].map((fore) => { const g = dfWingQuad(0, fore, 0.62); g.setAttribute('aKind', new THREE.InstancedBufferAttribute(dKind, 1)); const m = new THREE.InstancedMesh(g, dwMat, ND * 2); m.frustumCulled = false; group.add(m); return m; });
+  const dWingM = [true, false].map((fore) => { const g = dfWingQuad(0, fore, DF_WING); g.setAttribute('aKind', new THREE.InstancedBufferAttribute(dKind, 1)); const m = new THREE.InstancedMesh(g, dwMat, ND * 2); m.frustumCulled = false; group.add(m); return m; });
   const dBodyM = DF_KINDS.map((_, k) => { const src = dragonflyBody(k, 1), n = Math.max(1, Math.ceil((ND - k) / DF_KINDS.length)); const m = new THREE.InstancedMesh(src.geometry, src.material, n); m.frustumCulled = false; m.name = 'dfBody'; for (let j = 0; j < n; j++) m.setMatrixAt(j, new THREE.Matrix4().makeScale(1e-4, 1e-4, 1e-4)); group.add(m); return m; });
   const df = [];
   const waterSpot = () => {

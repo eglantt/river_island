@@ -190,12 +190,12 @@ function dfWingPath(g, fore) {
 }
 function dfWing(g, fore, kind, R) {
   g.save(); dfWingPath(g, fore); g.clip();
-  g.fillStyle = kind === 'smoky' ? 'rgba(200,180,120,.32)' : 'rgba(225,232,236,.26)'; g.fillRect(0, 0, DW, DH); // (0.0.94) a little more body: over the water they nearly vanished
+  g.fillStyle = kind === 'smoky' ? 'rgba(236,228,200,.27)' : 'rgba(255,255,255,.24)'; g.fillRect(0, 0, DW, DH); // (0.0.95) milky white, 20-30% opaque (the user's limit)
   if (kind === 'amber') radial(g, 0, 64, 170, [[0, 'rgba(220,120,30,.75)'], [0.6, 'rgba(220,120,30,.25)'], [1, 'rgba(220,120,30,0)']]);
   if (kind === 'band') { g.fillStyle = 'rgba(96,62,32,.8)'; g.beginPath(); g.ellipse(fore ? 300 : 290, 64, 48, 70, 0.1, 0, 7); g.fill(); radial(g, 0, 64, 60, [[0, 'rgba(96,62,32,.6)'], [1, 'rgba(96,62,32,0)']]); }
   // the vein net: jittered cells, finer toward the leading edge, then the long veins over it
   const lead = (x) => (fore ? 46 : 40) - 34 * Math.sin(Math.min(1, x / 480) * 1.5) + 4;
-  g.strokeStyle = 'rgba(25,25,25,.55)'; g.lineWidth = 0.8;
+  g.strokeStyle = 'rgba(25,25,25,.6)'; g.lineWidth = 0.8;
   const sx = 11, sy = 9, P = [];
   for (let j = 0; j <= DH / sy + 1; j++) { P[j] = []; for (let i = 0; i <= DW / sx + 1; i++) P[j][i] = [i * sx + (R() - 0.5) * sx * 0.7, j * sy + (R() - 0.5) * sy * 0.7]; }
   for (let j = 0; j < P.length - 1; j++) for (let i = 0; i < P[j].length - 1; i++) {
@@ -251,12 +251,16 @@ export function dragonflyBody(kindIdx, L) {
   const g = mergeGeometries(parts); g.computeVertexNormals();
   return new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: K.metal }));
 }
+// (0.0.95) a wing 0.8 of the body long (0.62 before: the span came out about the body's length; real ones ~1.5x)
+export const DF_WING = 0.8;
+// lit like everything else (darker in shade), a soft sheen when a wing turns to the sun
+export function dfWingMaterial(atlas) { return new THREE.MeshPhongMaterial({ map: atlas, transparent: true, side: THREE.DoubleSide, depthWrite: false, specular: '#ffffff', shininess: 50 }); }
 export function dragonflyModel(kindIdx, atlas, L = 0.07) {
   const grp = new THREE.Group(); grp.add(dragonflyBody(kindIdx, L));
-  const mat = new THREE.MeshBasicMaterial({ map: atlas, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  const mat = dfWingMaterial(atlas);
   const wings = [];
   for (const [fore, x] of [[true, L * 0.24], [false, L * 0.15]]) for (const s of [1, -1]) {
-    const m = new THREE.Mesh(dfWingQuad(kindIdx, fore, L * 0.62), mat); const p = new THREE.Group(); p.position.set(x, L * 0.05, s * L * 0.02); p.scale.z = s; p.add(m);
+    const m = new THREE.Mesh(dfWingQuad(kindIdx, fore, L * DF_WING), mat); const p = new THREE.Group(); p.position.set(x, L * 0.05, s * L * 0.02); p.scale.z = s; p.add(m);
     p.rotation.y = s * (fore ? 0.12 : -0.18); grp.add(p); wings.push(p);
   }
   grp.userData.wings = wings; return grp;
