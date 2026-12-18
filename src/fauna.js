@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { rng } from './noise.js';
 import { flockWingGeo } from './gull.js';
 import { patch, U } from './shaders.js';
-import { BF_SPECIES, BF_SIZE, BF_TINT, butterflyAtlas, bfWingGeo, bfBodyGeo, DF_KINDS, DF_WING, dfWingMaterial, dragonflyWingAtlas, dfWingQuad, dragonflyBody } from './insects.js';
+import { BF_SPECIES, BF_SIZE, BF_TINT, butterflyAtlas, bfWingGeo, bfBodyGeo, DF_KINDS, dfWingMaterial, dragonflyWingAtlas, dfWingGeo, dragonflyBody } from './insects.js';
 
 const V = THREE.Vector3;
 const _m = new THREE.Matrix4(), _n = new THREE.Matrix4(), _l = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new V(), _p = new V();
@@ -60,11 +60,12 @@ export function createFauna(world, Q, scene) {
   // wings with the vein net drawn by code (clear, amber at the base, brown bands, smoky). A body mesh per kind, two wing
   // meshes (fore, hind; both sides, the left mirrored - double-sided, so the mirror does no harm); the kind's row of the
   // wing atlas per instance (aKind)
-  const LD = 0.07, dKind = new Float32Array(ND * 2);
+  const LD = 0.07, dKind = new Float32Array(ND);
   const dwMat = dfWingMaterial(dragonflyWingAtlas()); // (0.0.95) lit, milky white
   dwMat.onBeforeCompile = (sh) => { sh.vertexShader = 'attribute float aKind;\n' + sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv.y -= aKind * 0.25;'); };
   dwMat.customProgramCacheKey = () => 'dfwing';
-  const dWingM = [true, false].map((fore) => { const g = dfWingQuad(0, fore, DF_WING); g.setAttribute('aKind', new THREE.InstancedBufferAttribute(dKind, 1)); const m = new THREE.InstancedMesh(g, dwMat, ND * 2); m.frustumCulled = false; group.add(m); return m; });
+  // (0.0.96) four wing meshes: fore/hind x right/left, the left built mirrored (no negative scales: see dfWingGeo)
+  const dWingM = [[true, 1], [true, -1], [false, 1], [false, -1]].map(([fore, side]) => { const g = dfWingGeo(fore, side); g.setAttribute('aKind', new THREE.InstancedBufferAttribute(dKind, 1)); const m = new THREE.InstancedMesh(g, dwMat, ND); m.frustumCulled = false; m.name = 'dfWing'; group.add(m); return m; });
   const dBodyM = DF_KINDS.map((_, k) => { const src = dragonflyBody(k, 1), n = Math.max(1, Math.ceil((ND - k) / DF_KINDS.length)); const m = new THREE.InstancedMesh(src.geometry, src.material, n); m.frustumCulled = false; m.name = 'dfBody'; for (let j = 0; j < n; j++) m.setMatrixAt(j, new THREE.Matrix4().makeScale(1e-4, 1e-4, 1e-4)); group.add(m); return m; });
   const df = [];
   const waterSpot = () => {
@@ -74,7 +75,7 @@ export function createFauna(world, Q, scene) {
     }
     return reedPts.length ? reedPts[Math.floor(R() * reedPts.length)].clone() : new V(irx, 1, zc0);
   };
-  for (let i = 0; i < ND; i++) { dKind[i * 2] = dKind[i * 2 + 1] = i % DF_KINDS.length; df.push({ p: waterSpot(), v: new V(), tgt: waterSpot(), hover: R() * 2, s: 0, yaw: R() * 6, ph: R() * 10 }); }
+  for (let i = 0; i < ND; i++) { dKind[i] = i % DF_KINDS.length; df.push({ p: waterSpot(), v: new V(), tgt: waterSpot(), hover: R() * 2, s: 0, yaw: R() * 6, ph: R() * 10 }); }
 
   // ---------- birds / bats ----------
   const NBird = 14;
@@ -212,8 +213,8 @@ export function createFauna(world, Q, scene) {
       for (let f = 0; f < 2; f++) {
         const fl = 0.15 + 0.35 * Math.sin(t * 95 + i * 1.7 + f * 2.2), x = f ? 0.15 : 0.24, sw = f ? -0.18 : 0.12;
         for (const side of [1, -1]) {
-          _l.makeTranslation(x, 0.05, side * 0.02).multiply(_n.makeRotationY(side * sw)).multiply(_n.makeRotationX(-side * fl)).multiply(_n.makeScale(1, 1, side));
-          dWingM[f].setMatrixAt(i * 2 + (side > 0 ? 0 : 1), _l.premultiply(_m));
+          _l.makeTranslation(x, 0.05, side * 0.02).multiply(_n.makeRotationY(side * sw)).multiply(_n.makeRotationX(-side * fl));
+          dWingM[f * 2 + (side > 0 ? 0 : 1)].setMatrixAt(i, _l.premultiply(_m));
         }
       }
     }

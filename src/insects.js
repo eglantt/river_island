@@ -226,7 +226,18 @@ export function dfWingQuad(kindIdx, fore, Lw) {
   g.setAttribute('position', new THREE.Float32BufferAttribute([C * 0.45, 0, 0, C * 0.45, 0, Lw, -C * 0.55, 0, Lw, -C * 0.55, 0, 0], 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute([u0, v0, u1, v0, u1, v1, u0, v1], 2));
   g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
-  g.setIndex([0, 1, 2, 0, 2, 3]);
+  g.setIndex([0, 2, 1, 0, 3, 2]); // (0.0.96) the front face up, as its normal (it faced down: from above the light fell on its back)
+  return g;
+}
+// (0.0.96) a dragonfly wing for one side: the left one built mirrored with its winding turned (as the butterflies'), so
+// no instance has a negative scale: with the lit wings of 0.0.95 the mirrored left ones took their under side's light
+// (dark left wings, light right ones)
+export function dfWingGeo(fore, side) {
+  const g = dfWingQuad(0, fore, DF_WING);
+  if (side < 0) {
+    const P = g.attributes.position; for (let i = 0; i < P.count; i++) P.setZ(i, -P.getZ(i));
+    const I = g.index.array; for (let i = 0; i < I.length; i += 3) { const t = I[i + 1]; I[i + 1] = I[i + 2]; I[i + 2] = t; }
+  }
   return g;
 }
 // the body: big eyes, thorax, 10 segments of the abdomen with dark joints (gold: black with yellow rings); length L
