@@ -32,6 +32,9 @@ export const U = {
   uTentY: { value: 0 }, // (0.0.91) the tent's ground height: fireflies keep out of it
   uPit: { value: new THREE.Vector2(0.95, 0.95) }, // (0.0.87) grass round the fire pit: hidden inside x, trodden down (lower, drier) out to y
   uRockB: { value: 0.04 }, // (0.0.86) stone relief depth (m)
+  // (0.0.92) night fog: x the extra exponential density (1/m), y its share 0..1 (night x the 'fog' weather; the sky's cover);
+  // uHFL: the campfire lighting the fog (position, strength)
+  uNFog: { value: new THREE.Vector4(0, 0, 0, 0) }, uNFogC: { value: new THREE.Vector3() }, uHFL: { value: new THREE.Vector4(0, -100, 0, 0) },
   uHF: { value: new THREE.Vector4(0, 0.9, 0, 1) }, uHFS: { value: new THREE.Vector4(0, 1, 0, 0) }, uHFW: { value: new THREE.Vector2() },
 };
 
@@ -45,7 +48,7 @@ export const U = {
 export const HFOG = /* glsl */`
 #ifndef HF_DEF
 #define HF_DEF
-uniform vec4 uHF, uHFS; uniform vec2 uHFW;
+uniform vec4 uHF, uHFS, uNFog, uHFL; uniform vec3 uNFogC; uniform vec2 uHFW;
 float hfH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float hfN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
   return mix(mix(hfH(i), hfH(i + vec2(1.0, 0.0)), f.x), mix(hfH(i + vec2(0.0, 1.0)), hfH(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -63,6 +66,19 @@ float hfAmt(vec3 p, vec3 c){
   float od = uHF.x * L * (abs(dy) > 1e-3 ? (exp(ec) - exp(ep)) / dy : exp(ec));
   if (uHF.w > 0.0) od *= mix(1.0, 0.2 + 1.6 * (hfClump(p.xz) * 0.55 + hfClump(mix(c.xz, p.xz, 0.6)) * 0.45), uHF.w);
   return (1.0 - exp(-od)) * 0.94;
+}
+// (0.0.92) the fog colour as the sky shows it: the fog is mixed in after the tone mapping and the sRGB step, so the raw
+// (linear) colour comes out far darker than the same colour on the sky. By day that is the look the day fog was tuned
+// to and stays; at night in fog (uNFog.y) the colour goes through the same steps: the woods turn grey like the sky
+// around them instead of black silhouettes
+// (with the bloom pass all of it is drawn linear and tone-mapped once at the end: nothing to do; without it, on the
+// medium and low settings, the fog is mixed in on screen colours: uNFogC is the sky's fog colour as the screen shows it,
+// worked out on the CPU, main.js)
+vec3 nfCol(vec3 c){
+  #ifdef TONE_MAPPING
+    if (uNFog.y > 0.0) return mix(c, uNFogC, uNFog.y);
+  #endif
+  return c;
 }
 vec3 hfCol(vec3 base, vec3 vd){
   float g = pow(max(dot(vd, uHFS.xyz), 0.0), 6.0) * uHFS.w;
@@ -82,7 +98,16 @@ THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
 `;
 THREE.ShaderChunk.fog_pars_fragment = THREE.ShaderChunk.fog_pars_fragment.replace('varying float vFogDepth;', 'varying float vFogDepth;\n\tvarying vec3 vFogWP;\n' + HFOG);
 THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(/#endif\s*$/, `\t{ vec3 d_ = vFogWP - cameraPosition; float a_ = hfAmt(vFogWP, cameraPosition); if (a_ > 0.0) gl_FragColor.rgb = mix(gl_FragColor.rgb, hfCol(fogColor, normalize(d_)), a_); }\n#endif\n`);
-if (!THREE.ShaderChunk.fog_fragment.includes('hfAmt') || !THREE.ShaderChunk.fog_pars_fragment.includes('vFogWP')) console.error('HFOG: fog chunks not patched');
+// (0.0.92) at night in the "fog" weather: an extra exponential fog over the linear one (0 by day: the day fog is as it
+// was), and the campfire lighting the fog round it: the light scattered towards the eye along the line of sight up to
+// the surface (closed form for a point light, a soft fall-off with the distance from the ray), so whatever stands
+// between the eye and the fire hides its glow
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace('\t{ vec3 d_ = vFogWP', `\tif (uNFog.x > 0.0) gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, 1.0 - exp(-uNFog.x * vFogDepth));
+\tif (uHFL.w > 0.0) { vec3 r_ = vFogWP - cameraPosition; float L_ = length(r_); vec3 v_ = r_ / max(L_, 1e-3), pc_ = uHFL.xyz - cameraPosition; float b_ = dot(pc_, v_), h_ = sqrt(max(dot(pc_, pc_) - b_ * b_, 0.04));
+\t  gl_FragColor.rgb += vec3(1.0, 0.5, 0.2) * uHFL.w * (atan((L_ - b_) / h_) - atan(-b_ / h_)) / h_ * exp(-h_ * 0.6); }
+\t{ vec3 d_ = vFogWP`);
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(/fogColor/g, 'fogC_').replace('#ifdef USE_FOG', '#ifdef USE_FOG\n\tvec3 fogC_ = nfCol(fogColor);');
+if (!THREE.ShaderChunk.fog_fragment.includes('uHFL.w') || !THREE.ShaderChunk.fog_fragment.includes('hfAmt') || !THREE.ShaderChunk.fog_pars_fragment.includes('vFogWP')) console.error('HFOG: fog chunks not patched');
 
 // ---------- (0.0.86) stone surface (ROCK) ----------
 // all from a 3D value noise at the world position, no pictures: grain of the granite (dark mica and light quartz
@@ -503,7 +528,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
     else if (inst) Object.assign(mat.defines, { WIND2: '', WH: inst[0], [inst[1]]: '' });
   }
   mat.onBeforeCompile = (sh) => {
-    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB', 'uHF', 'uHFS', 'uHFW', 'uPit']) sh.uniforms[k] = U[k];
+    for (const k of ['uAmb', 'uSunCol', 'uCampOn', 'uCampA', 'uCampB', 'uOpen', 'uTime', 'uWind', 'uWindDir', 'uPhA', 'uPhB', 'uPhG', 'tNoise', 'uCloudOff', 'uCover', 'uSunDir', 'uSunVis', 'uWet', 'uSunOcc', 'uZen', 'uHor', 'uGlow', 'uDark', 'uSkyFog', 'uFogSky', 'uFogNear', 'uFogFar', 'uHaze', 'uMtnK', 'uFireL', 'uFireC', 'uTentA', 'uTentB', 'uHF', 'uHFS', 'uHFW', 'uPit', 'uNFog', 'uNFogC', 'uHFL']) sh.uniforms[k] = U[k];
     sh.uniforms.uAmp = { value: amp };
     if (mat.defines.WIND2 !== undefined) for (const k of ['uWP', 'uSpF', 'uSpL']) sh.uniforms[k] = U[k];
     if (defs.SAFE !== undefined) sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n  { vec4 c_ = gl_FragColor; if (!(abs(c_.r) < 1e4 && abs(c_.g) < 1e4 && abs(c_.b) < 1e4 && abs(c_.a) < 1e4)) gl_FragColor = vec4(0.04, 0.07, 0.065, 1.0); }');
@@ -779,7 +804,7 @@ export function skyMaterial() {
           col *= 1.0 - 0.06 * smoothstep(0.735, 0.76, ang) * (1.0 - smoothstep(0.82, 0.88, ang)) * hz;
         }
         float hb = uFogSky * (1.0 - smoothstep(-0.02, 0.22 + 0.55*uFogSky, d.y));
-        col = mix(col, uSkyFog, max(hb, uFogSky*uFogSky*0.8));
+        col = mix(col, uSkyFog, max(max(hb, uFogSky*uFogSky*0.8), uNFog.y)); // (0.0.92) at night in fog: wholly (no mountain outlines)
         if (uHF.x > 0.0) { // (0.0.85) the ground fog on the horizon: a thin pale band, the ray never leaves it below the horizon
           float od = d.y > 0.0 ? uHF.x * uHF.y * exp(min((uHF.z - cameraPosition.y) / uHF.y, 0.0)) / max(d.y, 0.003) : 1e3;
           col = mix(col, hfCol(uSkyFog, d), (1.0 - exp(-od)) * 0.94);

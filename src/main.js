@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.91 alpha';
+const VERSION = '0.0.92 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -400,9 +400,22 @@ function updateEnv(dt) {
       (1 - 0.4 * c * c) * (1 - night) + (0.1 + 0.08 * moon) * night);
   }
   if (W.mist > 0.3) fogC.lerp(grey(hor, 1.05), 0.5);
+  // (0.0.92) night in the "fog" weather (nf: 0 by day, at dusk it comes in with the night): the fog a pale veil, not dark
+  // (+25%, +50% under a full moon, a little cool), an extra exponential fog (0.015/m), the sky wholly covered
+  const nf = night * sm(0.5, 1, W.mist), moonL = mBright * sm(0, 0.15, md.y);
+  U.uNFog.value.set(0.015 * nf, nf, 0, 0);
   scene.fog.color.copy(fogC); scene.fog.near = W.near; scene.fog.far = W.far * (1 - dawnMist * 0.4); U.uFogNear.value = scene.fog.near; U.uFogFar.value = scene.fog.far;
   U.uFogCol.value.copy(fogC).lerp(tc.setRGB(0.6, 0.65, 0.7).multiplyScalar(day * 0.8 + 0.1), 0.25);
   renderer.setClearColor(fogC); U.uSkyFog.value.copy(fogC); U.uFogSky.value = 1 - sm(300, 5200, scene.fog.far);
+  // (0.0.92) note: tc is fogC, so the line above it hands the sky (uSkyFog) the cool grey of uFogCol's lerp, not the fog
+  // colour (kept: by day that is the look). At night in fog the woods, the water and the ground fog took the far darker
+  // fog colour while the sky was this grey: black outlines on a grey sky. Now at night in fog both go to the sky's grey,
+  // lifted into a pale veil (+25%, +50% under a full moon, a little cool)
+  if (nf > 0) {
+    NFTINT.copy(U.uSkyFog.value).multiplyScalar(1 + 0.25 + 0.25 * moonL).multiply(NFT2.setRGB(0.96, 1, 1.06));
+    scene.fog.color.lerp(NFTINT, nf); U.uSkyFog.value.lerp(NFTINT, nf); renderer.setClearColor(U.uSkyFog.value);
+    screenColour(U.uSkyFog.value, renderer.toneMappingExposure, U.uNFogC.value);
+  }
   // wind
   // weather sets the wind (storm 0.8 ... fog 0.03); the settings slider shifts it around its middle (0.35)
   windS += (clamp(W.wind + (S.wind - 0.35), 0, 1) - windS) * Math.min(1, dt * 0.4);
@@ -414,7 +427,9 @@ function updateEnv(dt) {
   U.uCloudOff.value.set(U.uCloudOff.value.x % 1, U.uCloudOff.value.y % 1);
   // (0.0.85) ground fog (HFOG in shaders.js): as thick as the old mist sheets were (dawn, fog, a little in overcast / rain);
   // thicker and taller in the "fog" weather; clumps off on low; glows towards a low sun
-  U.uHF.value.set(0.055 * U.uMist.value, 0.8 + 0.7 * clamp(W.mist, 0, 1), 0, tierKey === 'low' ? 0 : 1);
+  // (0.0.92) at night in fog thicker (x1.5) and higher (+0.5 m): the night and dawn ground fog is the densest
+  const nh = night * Math.max(sm(0.5, 1, W.mist), dawnMist / 0.85); // only in the 'fog' weather and the dawn mist (not the rain's)
+  U.uHF.value.set(0.055 * U.uMist.value * (1 + 0.5 * nh), 0.8 + 0.7 * clamp(W.mist, 0, 1) + 0.5 * nh, 0, tierKey === 'low' ? 0 : 1);
   U.uHFS.value.set(sd.x, sd.y, sd.z, sm(-0.06, 0.08, sd.y) * (1 - W.dark) * (1 - 0.7 * c) * 0.9);
   U.uHFW.value.x = (U.uHFW.value.x + dt * (0.004 + windS * 0.03)) % 1000;
   if ((fogScan += dt) > 1) { fogScan = 0; fogMats(); }
@@ -640,17 +655,26 @@ let last = performance.now(), fpsS = 60, saveT = 0, lastMin = -1, lastWx = '';
 // of uTime, as the swings did before
 // (0.0.85) the ground fog in every material that has fog: the patched ones and the ShaderMaterials on U get its uniforms
 // already; the plain three.js ones (and any ShaderMaterial with its own uniforms) get them here, checked once a second
-let fogScan = 0;
+// (0.0.92) a linear colour as the screen shows it: three's ACES filmic tone mapping (with the exposure), then sRGB
+function screenColour(c, exposure, out) {
+  const k = exposure / 0.6, r = c.r * k, g = c.g * k, b = c.b * k;
+  const i = [0.59719 * r + 0.35458 * g + 0.04823 * b, 0.07600 * r + 0.90834 * g + 0.01566 * b, 0.02840 * r + 0.13383 * g + 0.83777 * b];
+  const f = i.map((v) => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081));
+  const o = [1.60475 * f[0] - 0.53108 * f[1] - 0.07367 * f[2], -0.10208 * f[0] + 1.10813 * f[1] - 0.00605 * f[2], -0.00327 * f[0] - 0.07276 * f[1] + 1.07602 * f[2]];
+  const e = (x) => { x = Math.min(1, Math.max(0, x)); return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055; };
+  return out.set(e(o[0]), e(o[1]), e(o[2]));
+}
+let fogScan = 0; const NFTINT = new THREE.Color(), NFT2 = new THREE.Color();
 function fogMats() {
   scene.traverse((o) => {
     const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
     for (const m of ms) {
       if (!m.fog || m.userData.hf) continue;
       m.userData.hf = 1;
-      if (m.isShaderMaterial) { if (m.uniforms && !m.uniforms.uHF) { m.uniforms.uHF = U.uHF; m.uniforms.uHFS = U.uHFS; m.uniforms.uHFW = U.uHFW; } continue; }
+      if (m.isShaderMaterial) { if (m.uniforms && !m.uniforms.uHF) { m.uniforms.uHF = U.uHF; m.uniforms.uHFS = U.uHFS; m.uniforms.uHFW = U.uHFW; m.uniforms.uNFog = U.uNFog; m.uniforms.uNFogC = U.uNFogC; m.uniforms.uHFL = U.uHFL; } continue; }
       const prev = m.onBeforeCompile;
       if (prev && prev.toString().includes('uHFW')) continue; // patch() already adds them
-      m.onBeforeCompile = function (sh, r) { if (prev) prev.call(this, sh, r); sh.uniforms.uHF = U.uHF; sh.uniforms.uHFS = U.uHFS; sh.uniforms.uHFW = U.uHFW; };
+      m.onBeforeCompile = function (sh, r) { if (prev) prev.call(this, sh, r); sh.uniforms.uHF = U.uHF; sh.uniforms.uHFS = U.uHFS; sh.uniforms.uHFW = U.uHFW; sh.uniforms.uNFog = U.uNFog; sh.uniforms.uNFogC = U.uNFogC; sh.uniforms.uHFL = U.uHFL; };
       m.needsUpdate = true;
     }
   });

@@ -238,6 +238,7 @@ export function createCamp(world, Q, scene, coarse) {
     emberMat.color.setRGB(1, 0.32, 0.06).multiplyScalar((0.25 + 0.75 * Math.max(fire, smolder * 0.35) * flick) * (0.8 + 0.35 * Math.sin(t * 1.7 + 2 * Math.sin(t * 0.6)))); // the coals pulse slowly
     SU.uFireLit.value = Math.max(fire * flick, smolder * 0.2) * e.night;
     U.uFireW.value.set(fireP.x, fireP.y + 0.6, fireP.z, Math.max(fire * flick, smolder * 0.1) * e.night);
+    U.uHFL.value.set(fireP.x, fireP.y + 0.5, fireP.z, U.uFireW.value.w * U.uNFog.value.y * 0.03); // (0.0.92) the fire lighting the night fog
     // (0.0.74) by day the fire lights its surroundings at 20 % of the night (0.0.71: 25 %, 0.0.72: 7 %)
     const li = Math.max(fire * flick, smolder * 0.08) * (0.2 + 0.8 * e.night);
     {
@@ -251,7 +252,7 @@ export function createCamp(world, Q, scene, coarse) {
     // the coals and charred wood smoulder: strong at night, faint by day, and dying slowly when the fire goes out
     PITGLOW.value = Math.max(fire * flick, smolder * 0.5) * (0.12 + 0.88 * e.night) * 1.5;
   }
-  function setVisible(v) { group.visible = v; if (!v) { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; } }
+  function setVisible(v) { group.visible = v; if (!v) { U.uFireW.value.w = 0; U.uHFL.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; } }
   function dispose() { U.uFireW.value.w = 0; U.uFireL.value.w = 0; U.uTentA.value.w = 0; group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); scene.remove(group); }
   return {
     update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85, get pitR() { return pitR; },
