@@ -95,7 +95,7 @@ function buildRoom() {
     const leafMatI = patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'leafI', 0.32, { FOLI: '', LEAFI: '' });
     for (const pt of parts) {
       if (pt.leaves) { const im = new THREE.InstancedMesh(pt.geo, leafMatI, pt.leaves.length); pt.leaves.forEach(([m, c], i) => { im.setMatrixAt(i, m); im.setColorAt(i, c); }); im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; tg.add(im); }
-      else { const o = new THREE.Mesh(pt.geo, pt.map ? patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: pt.map }), 'barkT', 0.32) : patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32)); o.castShadow = true; o.receiveShadow = true; tg.add(o); }
+      else { const o = new THREE.Mesh(pt.geo, pt.map ? (() => { const m = new THREE.MeshLambertMaterial({ vertexColors: true, map: pt.map }); m.userData.bark = kit.barkTex[pt.bark]; return patch(m, 'barkT', 0.32, pt.bark === 'birch' ? { BIRCHB: '' } : pt.bark === 'spruce' ? { SPRUCEB: '' } : {}); })() : patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32)); o.castShadow = true; o.receiveShadow = true; tg.add(o); }
     }
     room.add(tg);
     // the bush: the island's bush cards

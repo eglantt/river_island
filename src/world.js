@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { makeNoise, rng } from './noise.js';
-import { makeFoliageAtlas, CardAcc, cardAxes, TILE, makeBark, TexAcc, leafGeo, WCTX, wpush, wattrs } from './foliage.js';
+import { makeFoliageAtlas, CardAcc, cardAxes, TILE, TexAcc, BARKH, leafGeo, WCTX, wpush, wattrs } from './foliage.js';
+import { makeBarks } from './bark.js';
 import { growSkeleton, pipeRadii, skeletonTubes, tube, rootPath, samplePts } from './treegen.js';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { U, patch, waterMaterial, rainMaterial, pointsMaterial, mistMaterial, skyMaterial } from './shaders.js';
+import { U, patch, barkHook, waterMaterial, rainMaterial, pointsMaterial, mistMaterial, skyMaterial } from './shaders.js';
 
 const C = (h) => new THREE.Color(h);
 const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -515,13 +516,30 @@ export function buildWorld(seed, Q) {
   const leafCols = { oak: ['#4f7d2e', '#5f8a34', '#3f6a28'], birch: ['#7da23a', '#8db345', '#6c9433'], willow: ['#7c9a3e', '#8aa84a', '#6a8a36'], poplar: ['#6f9a38', '#7da840', '#5e8a30'], bush: ['#3d6b2a', '#4b7a2f', '#567f30', '#35602a'] };
 
   // ---- island trees: textured bark with root flare and roots; individual leaves on twigs (or cards) ----
-  const barkTex = { rough: makeBark('rough'), birch: makeBark('birch') };
-  const barkAcc = { rough: new TexAcc(), birch: new TexAcc() };
+  // (0.0.97) the bark by species (bark.js; 512 px tiles, 256 on the low tier): oak (also the bank's broadleaves), poplar,
+  // willow, dead (the dead tree, the snag, the driftwood on the bar), spruce (the bank spruces, the bank's stump and
+  // log), birch (with its dark version and patch field for the foot)
+  const BK = ['oak', 'poplar', 'willow', 'dead', 'spruce', 'birch'];
+  const barkTex = (() => {
+    const cv = makeBarks(Q.atlas >= 320 ? 512 : 256), tx = (c, srgb = true) => { const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; };
+    const o = {}; for (const k of BK) o[k] = { map: tx(cv[k]) };
+    o.birch.dark = tx(cv.birchDark); o.birch.field = tx(cv.birchField, false);
+    return o;
+  })();
+  // the dark barks (oak, poplar, spruce) are lifted in the vertex colour: under the game's light they read as black
+  const BGAIN = { oak: 1.8, poplar: 1.4, spruce: 1.5, willow: 1, dead: 1, birch: 1 };
+  const barkDefs = (bt) => (bt === 'birch' ? { BIRCHB: '' } : bt === 'spruce' ? { SPRUCEB: '' } : {});
+  const barkTexMat = (bt, key = 'barkT', amp = 0.32) => { const m = new THREE.MeshLambertMaterial({ vertexColors: true, map: barkTex[bt].map }); m.userData.bark = barkTex[bt]; return patch(m, key, amp, barkDefs(bt)); };
+  const barkSet = () => Object.fromEntries(BK.map((k) => [k, new TexAcc()]));
+  const barkAcc = barkSet();
+  // a log, stump or trunk piece with bark: around = how many tiles round it (0.6 m a tile), along = its length / 0.6
+  const barkAdd = (bt, g, colorFn, around, along, swap = false) => barkAcc[bt].add(g, (v, n) => colorFn(v, n).multiplyScalar(BGAIN[bt]), () => 0, around, along, swap ? { swap: true } : {});
+  const barkLight = (v) => tmp.setScalar(0.86 + 0.14 * N.n2(v.x * 4.1, v.z * 4.1 + v.y * 3));
   const leafInst = { oak: [], birch: [], willow: [] };
   // (0.0.67) where a tree being grown puts its bark, twigs and leaves (SINK; null: the island's shared meshes). The two
   // poplars on the far bank go to their own meshes without shadows, like the rest of the bank forest; the models
   // photographed for the far broadleaf impostors go to their own too. HOVR fixes a tree's height.
-  let SINK = null, HOVR = 0; const sinkNS = { bark: { rough: new TexAcc(), birch: new TexAcc() }, trunk: new Acc(), leaves: [] };
+  let SINK = null, HOVR = 0; const sinkNS = { bark: barkSet(), trunk: new Acc(), leaves: [] };
   const V3 = THREE.Vector3, _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _bx = new V3(), _by = new V3(), _bz = new V3();
   // species: trunk height, crown envelope, growth parameters
   const SPEC = {
@@ -540,7 +558,6 @@ export function buildWorld(seed, Q) {
     dead: { h: [7, 9], rBase: 0.32, trunkF: 0.38, wob: 0.16, step: 0.4, di: 3.0, dk: 0.75, nPts: 320, persist: 0.45, kink: 0.24, elbowP: 0.38, elbow: 0.7, maxKids: 3, rTip: 0.012, flare: 0.6, flareK: 0.8, irr: 0.2, env: null,
       trop: (n) => new V3(0, 0.22, 0) },
   };
-  const deadTint = new THREE.Color(1.32, 1.3, 1.26);
   // grow a skeleton for a species at local origin (base), returns {nodes, height}
   function skeleton(kind, base, lean, tilt = false) {
     const S = SPEC[kind], hR = R(), height = HOVR || S.h[0] + hR * (S.h[1] - S.h[0]);
@@ -579,15 +596,18 @@ export function buildWorld(seed, Q) {
     return cWoodTmp.lerp(cWoodGrey, weather).multiplyScalar(1.35);
   };
   // a log or branch: open cylinder plus closed ends
-  function woodLimb(p0, p1, r0, r1, segs, hseg, colorFn, weather = 0.18) {
-    trunkAcc.add(limbGeo(p0, p1, r0, r1, segs, hseg), colorFn, () => 0);
+  // (0.0.97) bark: the side gets that bark texture (the cut ends keep their rings)
+  function woodLimb(p0, p1, r0, r1, segs, hseg, colorFn, weather = 0.18, bark = null) {
+    if (bark) barkAdd(bark, limbGeo(p0, p1, r0, r1, segs, hseg), colorFn, Math.max(1, Math.round(Math.PI * (r0 + r1) / 0.6)), p0.distanceTo(p1) / 0.6);
+    else trunkAcc.add(limbGeo(p0, p1, r0, r1, segs, hseg), colorFn, () => 0);
     const ax = new THREE.Vector3().subVectors(p1, p0).normalize();
     trunkAcc.add(capDisc(p1, ax, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, ax, r1, weather), () => 0);
     trunkAcc.add(capDisc(p0, ax.clone().negate(), r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, ax.clone().negate(), r0, weather), () => 0);
   }
-  function bentWood(pts, rads, segs, colorFn, weather = 0.18) {
+  function bentWood(pts, rads, segs, colorFn, weather = 0.18, bark = null) {
     const g = curveLimbGeo(pts, rads, segs), cv = g.userData.curve;
-    trunkAcc.add(g, colorFn, () => 0);
+    if (bark) barkAdd(bark, g, colorFn, Math.max(1, Math.round(2 * Math.PI * rads.reduce((a, b) => a + b, 0) / rads.length / 0.6)), cv.getLength() / 0.6, true);
+    else trunkAcc.add(g, colorFn, () => 0);
     const p0 = cv.getPointAt(0), p1 = cv.getPointAt(1), t0 = cv.getTangentAt(0).negate(), t1 = cv.getTangentAt(1), r0 = rads[0], r1 = rads[rads.length - 1];
     trunkAcc.add(capDisc(p1, t1, r1, segs, r1 > 0.05 ? 3 : 1), woodEnd(p1, t1, r1, weather), () => 0);
     trunkAcc.add(capDisc(p0, t0, r0, segs, r0 > 0.05 ? 3 : 1), woodEnd(p0, t0, r0, weather), () => 0);
@@ -595,13 +615,14 @@ export function buildWorld(seed, Q) {
   // (0.0.72) a broken branch stub: starts inside the trunk, a swollen collar where it leaves it, bends a little (most
   // often up), ends in a broken end: a pale, splintered cut and two or three thin shards sticking out of it. gMin:
   // the ground it must not go under (-9: none)
-  function brokenStub(base, dir, r0, len, colorFn, Rn, gMin) {
+  function brokenStub(base, dir, r0, len, colorFn, Rn, gMin, bark = null) {
     const d = dir.clone().normalize(), bend = new THREE.Vector3((Rn() - 0.5) * 0.3, 0.15 + Rn() * 0.2, (Rn() - 0.5) * 0.3);
     const p0 = base.clone().addScaledVector(d, -r0 * 1.6), p1 = base.clone().addScaledVector(d, r0 * 0.6);
     const p2 = base.clone().addScaledVector(d, len * 0.55).addScaledVector(bend, len * 0.12), p3 = base.clone().addScaledVector(d, len).addScaledVector(bend, len * 0.3);
     if (gMin > -9) for (const q of [p2, p3]) q.y = Math.max(q.y, Math.max(H(q.x, q.z), gMin) + r0 * 0.5);
     const g = curveLimbGeo([p0, p1, p2, p3], [r0 * 1.9, r0 * 1.35, r0 * 0.9, r0 * 0.72], 7), cv = g.userData.curve;
-    trunkAcc.add(g, colorFn, () => 0);
+    if (bark) barkAdd(bark, g, colorFn, Math.max(1, Math.round(2 * Math.PI * r0 * 1.2 / 0.6)), cv.getLength() / 0.6, true);
+    else trunkAcc.add(g, colorFn, () => 0);
     const pe = cv.getPointAt(1), te = cv.getTangentAt(1), re = r0 * 0.72;
     trunkAcc.add(capDisc(pe, te, re, 7, 2, 0.25), woodEnd(pe, te, re, 0.35, true), () => 0);
     // shards of the break
@@ -667,14 +688,14 @@ export function buildWorld(seed, Q) {
       };
       WCTX.cur = wcFor(null);
     }
-    const bt = kind === 'birch' ? 'birch' : 'rough';
-    const tintB = kind === 'willow' ? C('#d2c6b0') : kind === 'oak' ? C('#cdbca4') : kind === 'dead' ? deadTint : C('#ffffff');
+    // (0.0.97) each species its own bark texture, already in its colours: the tint stays near white
+    const bt = kind; BARKH.y0 = g0;
+    const tintB = new THREE.Color(1, 1, 1).multiplyScalar(BGAIN[kind] || 1);
     const swayT = (v) => Math.max(0, (v.y - g0) / height) ** 2 * (kind === 'dead' ? 0.1 : 0.3);
     const twigBirch = C('#7a6252');
     const colorFn = (nd) => (v, n) => {
-      tmp.copy(tintB).multiplyScalar(0.8 + 0.25 * sm(g0, g0 + 1.5, v.y));
-      if (kind === 'birch') {
-        tmp.multiplyScalar(1 - 0.65 * sm(g0 + 0.9, g0 + 0.1, v.y));
+      tmp.copy(tintB).multiplyScalar(0.88 + 0.12 * sm(g0, g0 + 1.5, v.y));
+      if (kind === 'birch') { // (0.0.97) the dark foot is the shader's now (BIRCHB)
         if (nd && nd.r < 0.045) tmp.lerp(twigBirch, sm(0.045, 0.015, nd.r) * 0.85);
       } else if (kind === 'dead') tmp.multiplyScalar(0.85 + 0.25 * sm(-0.3, 0.8, n.y));
       else tmp.lerp(C('#56703a'), sm(g0 + 1.2, g0, v.y) * sm(0.1, -0.6, n.z) * 0.55);
@@ -833,8 +854,8 @@ export function buildWorld(seed, Q) {
       }
       if (br) { const nd = br.nd, pa = nodes[nd.parent], m = br.level ? pa.p.clone().lerp(nd.p, 0.6) : nd.p.clone(), r = br.level ? (pa.r + nd.r) / 2 : nd.r; perchList.push({ x: m.x, y: m.y + r * 0.85, z: m.z, yaw: br.yaw, kind: 'branch' }); }
     }
-    const colorFn = () => (v, n) => tmp.copy(deadTint).multiplyScalar((0.75 + 0.3 * sm(-0.3, 0.9, n.y)) * (v.y < 0.05 ? 0.55 : 1));
-    emitBark(nodes, { ...S, flare: 0.5, flareK: 0.55 }, 'rough', colorFn, () => 0, x);
+    const colorFn = () => (v, n) => tmp.setScalar((0.8 + 0.25 * sm(-0.3, 0.9, n.y)) * (v.y < 0.05 ? 0.55 : 1)); // (0.0.97) the dead tree's bark
+    emitBark(nodes, { ...S, flare: 0.5, flareK: 0.55 }, 'dead', colorFn, () => 0, x);
     // root plate: thick roots fanned out in the plane perpendicular to the trunk, around a clod of earth
     const ax = new V3(0, 1, 0).applyQuaternion(q), bpos = off.clone().addScaledVector(ax, 0.15);
     const nRt = 10;
@@ -846,7 +867,7 @@ export function buildWorld(seed, Q) {
         dd.add(new V3(R() - 0.5, R() - 0.5, R() - 0.5).multiplyScalar(0.45)).addScaledVector(ax, 0.04).add(new V3(0, -0.13, 0)).normalize();
         p.addScaledVector(dd, L / 7);
       }
-      barkAcc.rough.add(tube(P, Rr, { noise: barkNoise, irr: 0.18, seed: k * 3.3, uvScale: 0.6 }), colorFn(), () => 0, 1, 1);
+      barkAcc.dead.add(tube(P, Rr, { noise: barkNoise, irr: 0.18, seed: k * 3.3, uvScale: 0.6 }), colorFn(), () => 0, 1, 1);
     }
     const clod = blobGeo(N, bpos.clone().addScaledVector(ax, -0.35), 0.85, 1, 1, 0.4);
     { const P = clod.attributes.position, v = new V3(), c = bpos.clone().addScaledVector(ax, -0.35);
@@ -1010,16 +1031,6 @@ export function buildWorld(seed, Q) {
         for (let j = 0; j < 4; j++) { const a = R() * 6.28; woodLimb(p0, p0.clone().add(new V3(Math.cos(a) * 0.45, (R() - 0.3) * 0.3, Math.sin(a) * 0.45)), r * 0.45, r * 0.1, 5, 1, () => cDwC); }
       }
       Rsrc = Rkeep;
-    }
-    for (const bt of ['rough', 'birch']) {
-      if (!barkAcc[bt].p.length) continue;
-      const m = new THREE.Mesh(barkAcc[bt].build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: barkTex[bt] }), 'barkT', 0.32));
-      m.castShadow = true; m.receiveShadow = true; group.add(m);
-    }
-    for (const bt of ['rough', 'birch']) { // the poplars: no shadows
-      if (!sinkNS.bark[bt].p.length) continue;
-      const m = new THREE.Mesh(sinkNS.bark[bt].build(), patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: barkTex[bt] }), 'barkT', 0.32));
-      m.castShadow = false; m.receiveShadow = true; group.add(m);
     }
     const LG = { oak: leafGeo(0.14, 0.055, 'oak'), birch: leafGeo(0.1, 0.045, 'oak'), willow: leafGeo(0.16, 0.038, 'willow'), poplar: leafGeo(0.1, 0.045, 'oak') };
     leafInst.poplar = sinkNS.leaves;
@@ -1248,7 +1259,9 @@ export function buildWorld(seed, Q) {
         }
         p0.copy(cp[0]); pm.copy(cp[2]); p1.copy(cp[4]);
         // one continuous bent trunk: no seam at the bend
-        bentWood(cp, cr, 10, wood);
+        // (0.0.97) the dead tree's bark, darker on the wet underside
+        const woodB = (v, nrm) => barkLight(v).multiplyScalar(0.7 + 0.3 * sm(-0.7, 0.4, nrm.y));
+        bentWood(cp, cr, 10, woodB, 0.18, 'dead');
         // (0.0.72) the old straight cones replaced by broken branch stubs (brokenStub, below): each grows out of the
         // trunk with a swollen collar, bends a little, and ends in a broken, splintered, paler end; the side ones lean
         // towards the thin end as branches grow; one longer forked branch lies with its end on the sand. Their own
@@ -1261,23 +1274,23 @@ export function buildWorld(seed, Q) {
         for (let k = 0; k < 5; k++) {
           const b = (k - 2) * 0.8 + (RS() - 0.5) * 0.4, dirO = sideV.clone().multiplyScalar(Math.sin(b)).addScaledVector(up, Math.cos(b) * (k % 2 ? 0.3 : 0.8)).normalize();
           const d = ax.clone().multiplyScalar(-0.55).addScaledVector(dirO, 0.85).normalize(); d.y -= k % 2 ? 0.45 : 0.1; d.normalize();
-          brokenStub(p0.clone().addScaledVector(dirO, r * 0.5), d, r * (0.3 + RS() * 0.15), 0.16 + RS() * 0.22, wood, RS, hA);
+          brokenStub(p0.clone().addScaledVector(dirO, r * 0.5), d, r * (0.3 + RS() * 0.15), 0.16 + RS() * 0.22, woodB, RS, hA, 'dead');
         }
         // side branches broken off along the trunk, leaning 40-60 deg towards the thin end, out to the side and up
         for (let k = 0; k < 4; k++) {
           const [m, rt] = onTrunk(0.22 + k * 0.17 + RS() * 0.08), sd = k % 2 ? 1 : -1, ph = (0.25 + RS() * 0.6) * Math.PI / 2, th = (40 + RS() * 20) / 57.3;
           const out = sideV.clone().multiplyScalar(sd * Math.cos(ph)).addScaledVector(up, Math.sin(ph)).normalize();
           const d = ax.clone().multiplyScalar(Math.cos(th)).addScaledVector(out, Math.sin(th)).normalize();
-          brokenStub(m.clone().addScaledVector(out, rt * 0.55), d, rt * (0.28 + RS() * 0.14), 0.1 + RS() * 0.25, wood, RS, -9);
+          brokenStub(m.clone().addScaledVector(out, rt * 0.55), d, rt * (0.28 + RS() * 0.14), 0.1 + RS() * 0.25, woodB, RS, -9, 'dead');
         }
         { // one longer branch, forked, its end down on the sand
           const [m, rt] = onTrunk(0.55), sd = RS() < 0.5 ? -1 : 1, out = sideV.clone().multiplyScalar(sd).addScaledVector(up, 0.25).normalize();
           const d = ax.clone().multiplyScalar(0.6).addScaledVector(out, 0.8).normalize(), L1 = 0.9 + RS() * 0.35, rb = rt * 0.36;
           const q0 = m.clone().addScaledVector(out, rt * 0.5), q1 = q0.clone().addScaledVector(d, L1 * 0.5), q2 = q0.clone().addScaledVector(d, L1);
           q1.y += 0.04; q2.y = Math.max(H(q2.x, q2.z), -0.2) + rb * 0.45; q1.y = Math.max(q1.y, Math.max(H(q1.x, q1.z), -0.2) + rb * 0.6);
-          bentWood([q0.clone().addScaledVector(out, -rt * 0.4), q0, q1, q2], [rb * 1.7, rb * 1.25, rb * 0.85, rb * 0.55], 7, wood, 0.25);
+          bentWood([q0.clone().addScaledVector(out, -rt * 0.4), q0, q1, q2], [rb * 1.7, rb * 1.25, rb * 0.85, rb * 0.55], 7, woodB, 0.25, 'dead');
           const fd = d.clone().applyAxisAngle(up, -sd * 0.7); fd.y += 0.15; fd.normalize();
-          brokenStub(q1, fd, rb * 0.6, 0.22 + RS() * 0.15, wood, RS, -9);
+          brokenStub(q1, fd, rb * 0.6, 0.22 + RS() * 0.15, woodB, RS, -9, 'dead');
         }
         trunks.push([x, z, 0.35]); rockList.push([x, z, L / 2]);
       }
@@ -1295,9 +1308,8 @@ export function buildWorld(seed, Q) {
       const bp = (x, dd) => { const z = mz(x) + side * (hwAt(x) + dd); return [x, z, H(x, z)]; };
       { const [x0, z0, h0] = bp(bx - 1.4, 2.6), [x1, z1, h1] = bp(bx + 1.3, 2.9), r = 0.17;
         const p0 = new THREE.Vector3(x0, h0 + r * 0.7, z0), p1 = new THREE.Vector3(x1, h1 + r * 0.55, z1);
-        const logC = (v) => tmp.copy(cDw2).lerp(cDw, 0.4).multiplyScalar(0.7 + 0.3 * N.n2(v.x * 5, v.z * 5 + v.y * 9));
-        woodLimb(p0, p1, r, r * 0.8, 8, 3, logC);
-        const m = p0.clone().lerp(p1, 0.6); woodLimb(m, m.clone().add(new THREE.Vector3(0.25, 0.28, side * 0.3)), r * 0.35, r * 0.15, 5, 1, logC);
+        woodLimb(p0, p1, r, r * 0.8, 8, 3, barkLight, 0.18, 'spruce'); // (0.0.97) the spruce's bark
+        const m = p0.clone().lerp(p1, 0.6); woodLimb(m, m.clone().add(new THREE.Vector3(0.25, 0.28, side * 0.3)), r * 0.35, r * 0.15, 5, 1, barkLight, 0.18, 'spruce');
         trunks.push([(x0 + x1) / 2, (z0 + z1) / 2, 0.35, 'log']); }
       // the stump stands in the grass above the beach (not on the sand); where it would have been, a few stones
       // (11.12) by the real ground colour: grass under it and a metre all round it
@@ -1312,10 +1324,9 @@ export function buildWorld(seed, Q) {
           putRock(new THREE.Vector3(xx, hh + rr * (k === 0 ? 0.35 : 0.3 + RB() * 0.25), zz), rr, 0.55 + RB() * 0.15, () => rockCol(RB() < 0.5 ? C('#8f887c') : C('#77716a')), RB, 0.01); }
         trunks.push([ox, oz, 0.4, 'stones']); }
       { const [x, z, h] = bp(bx + sxo, sdd), r = 0.24, top = new THREE.Vector3(x, h + 0.42, z);
-        const stC = (v) => tmp.copy(cDw2).multiplyScalar(0.62 + 0.2 * N.n2(v.y * 30, v.x * 7));
-        woodLimb(new THREE.Vector3(x, h - 0.1, z), top, r * 1.15, r, 9, 2, stC, 0.1);
+        woodLimb(new THREE.Vector3(x, h - 0.1, z), top, r * 1.15, r, 9, 2, barkLight, 0.1, 'spruce'); // (0.0.97) the spruce's bark
         for (let k = 0; k < 5; k++) { const a = k * 1.256 + RB() * 0.5, ln = 0.35 + RB() * 0.3, s0 = new THREE.Vector3(x + Math.cos(a) * r * 0.8, h + 0.08, z + Math.sin(a) * r * 0.8);
-          woodLimb(s0, new THREE.Vector3(x + Math.cos(a) * (r + ln), H(x + Math.cos(a) * (r + ln), z + Math.sin(a) * (r + ln)) - 0.03, z + Math.sin(a) * (r + ln)), r * 0.35, r * 0.1, 5, 1, stC); }
+          woodLimb(s0, new THREE.Vector3(x + Math.cos(a) * (r + ln), H(x + Math.cos(a) * (r + ln), z + Math.sin(a) * (r + ln)) - 0.03, z + Math.sin(a) * (r + ln)), r * 0.35, r * 0.1, 5, 1, barkLight, 0.18, 'spruce'); }
         trunks.push([x, z, r + 0.1, 'stump']); }
       { const [x, z] = bp(bx - 5, 0.9);
         for (let k = 0; k < 5; k++) { const rr = 0.14 + RB() * 0.2, xx = x + (RB() - 0.5) * 0.9, zz = z + (RB() - 0.5) * 0.7, hh = H(xx, zz);
@@ -1347,6 +1358,18 @@ export function buildWorld(seed, Q) {
   const leafMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'leaf', 0.32, { LEAF: '' });
   const barkMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'bark', 0.32);
   const addAcc = (acc, mat, cast = true) => { if (!acc.p.length) return; const m = new THREE.Mesh(acc.build(), mat); m.castShadow = cast; m.receiveShadow = true; group.add(m); };
+  { // (0.0.97) the bark meshes, after everything that adds to them (the bar's driftwood, the bank's log and stump)
+    for (const bt of BK) {
+      if (!barkAcc[bt].p.length) continue;
+      const m = new THREE.Mesh(barkAcc[bt].build(), barkTexMat(bt));
+      m.castShadow = true; m.receiveShadow = true; group.add(m);
+    }
+    for (const bt of BK) { // the poplars: no shadows
+      if (!sinkNS.bark[bt].p.length) continue;
+      const m = new THREE.Mesh(sinkNS.bark[bt].build(), barkTexMat(bt));
+      m.castShadow = false; m.receiveShadow = true; group.add(m);
+    }
+  }
   addAcc(trunkAcc, barkMat); addAcc(sinkNS.trunk, barkMat, false); addAcc(leafAcc, leafMat); addAcc(bushAcc, leafMat); addAcc(rockAcc, patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'rock', 0, Q.terr < 180 ? { ROCK: '', ROCKLO: '' } : { ROCK: '' })); // (0.0.86) own material (was the bark's)
   const folMat = FM.mk('foliage', 0.32), bushMat = FM.mk('bushfol', 0.32);
   for (const [acc, mat] of [[cardAcc, folMat], [bushCards, bushMat]]) {
@@ -1637,18 +1660,20 @@ export function buildWorld(seed, Q) {
   sec(11);
   {
     const trunkC = C('#4a3a2a'), V3 = THREE.Vector3;
-    const decT = new Acc();
-    decT.add(limbGeo(new V3(0, -0.5, 0), new V3(0, 4.2, 0), 0.3, 0.16, 5, 1), () => trunkC, () => 0);
-    for (let k = 0; k < 3; k++) { const a = k * 2.1; decT.add(limbGeo(new V3(0, 3.6, 0), new V3(Math.cos(a) * 1.3, 5.6, Math.sin(a) * 1.3), 0.12, 0.05, 4, 1), () => trunkC, () => 0); }
+    // (0.0.97) the broadleaves' trunks with the oak's bark (UVs: 0.6 m a tile)
+    const decT = new TexAcc(), barkW = new THREE.Color(0.92, 0.92, 0.92).multiplyScalar(BGAIN.oak * 1.5); // the forest's trunks stand in their crowns' shade: lifted more void trunkC;
+    decT.add(limbGeo(new V3(0, -0.5, 0), new V3(0, 4.2, 0), 0.3, 0.16, 5, 1), () => barkW, () => 0, 3, 4.7 / 0.6);
+    for (let k = 0; k < 3; k++) { const a = k * 2.1, b1 = new V3(Math.cos(a) * 1.3, 5.6, Math.sin(a) * 1.3); decT.add(limbGeo(new V3(0, 3.6, 0), b1, 0.12, 0.05, 4, 1), () => barkW, () => 0, 1, b1.distanceTo(new V3(0, 3.6, 0)) / 0.6); }
     // spruce (Picea abies): irregular whorls, upper branches rise, middle level, lower droop; side shoots hang as a comb
     // beneath each bough; ragged outline (random lengths, gaps); spire with a leader; dead twigs on the bare lower trunk.
     // o: { lv: whorls, per: branches per whorl, bare: bare trunk fraction, slim: crown width, dense, crook: top bend, young }
     const spruce = (o) => {
-      const acc = new CardAcc(), tr = new Acc(), top = 11.2, deadC = C('#66625d'), barkC = C('#3d3632'), stickC = C('#4a3e36');
+      const acc = new CardAcc(), tr = new TexAcc(), top = 11.2, deadC = C('#66625d'), barkC = new THREE.Color(0.95, 0.95, 0.95).multiplyScalar(BGAIN.spruce * 1.5), stickC = C('#4a3e36');
+      tr.defNoTex = true; // (0.0.97) only the trunk takes the spruce's bark; the dry twigs keep their colour
       const lite = Q.sprucePer < 7; // low tier: fewer cards per bough
       // trunk axis with a slight sway and an optional crooked top
       const ca = R() * 6.28, axis = (y) => { const t = y / top; return new V3(Math.sin(y * 0.35 + ca) * 0.06 + Math.cos(ca) * o.crook * Math.max(0, t - 0.78) ** 2 * 12, y, Math.cos(y * 0.31 + ca) * 0.06 + Math.sin(ca) * o.crook * Math.max(0, t - 0.78) ** 2 * 12); };
-      for (let k = 0; k < 8; k++) { const y0 = -0.5 + k / 8 * (top + 0.6), y1 = -0.5 + (k + 1) / 8 * (top + 0.6); tr.add(limbGeo(axis(y0), axis(y1), 0.26 * (1 - k / 8) ** 0.9 + 0.025, 0.26 * (1 - (k + 1) / 8) ** 0.9 + 0.02, 5, 1), () => barkC, () => 0); }
+      for (let k = 0; k < 8; k++) { const y0 = -0.5 + k / 8 * (top + 0.6), y1 = -0.5 + (k + 1) / 8 * (top + 0.6); tr.add(limbGeo(axis(y0), axis(y1), 0.26 * (1 - k / 8) ** 0.9 + 0.025, 0.26 * (1 - (k + 1) / 8) ** 0.9 + 0.02, 5, 1), () => barkC, () => 0, 3, (y1 - y0) / 0.6, { vo: (y0 + 0.5) / 0.6 }); }
       const y0 = top * o.bare + 0.4, crownR = 3.0 * o.slim + 0.3;
       acc.rad = crownR * 1.1;
       // crown profile: widest at the crown base, slightly concave toward the spire
@@ -1746,6 +1771,7 @@ export function buildWorld(seed, Q) {
     const decFar = broad(Math.round(Q.forestCards * 0.4), 1.0, 1.0);
     const fmat = FM.mk('forestfol', 0.25);
     const mat = patch(new THREE.MeshLambertMaterial({ vertexColors: true }), 'forest', 0.25);
+    const matDT = barkTexMat('oak', 'forest', 0.25), matST = barkTexMat('spruce', 'forest', 0.25); void mat; // (0.0.97) the trunks with bark
     const ftint = new THREE.Color();
     // one placement: returns [matrix, colour, distance from the water] or null
     // the row along the water: not closer than ~7.5 m to the real water (the design width of the river is not
@@ -1785,11 +1811,11 @@ export function buildWorld(seed, Q) {
     };
     // the bank forest casts no shadows (the shadow area covers the island; tried in 0.0.55 and rolled back)
     const castsShadow = () => false;
-    const pairL = (trunkGeo, folGeo, list) => {
+    const pairL = (trunkGeo, folGeo, list, tmat) => {
       const out = [];
       for (const cast of [true, false]) {
         const L = list.filter((r) => !!castsShadow(r) === cast); if (!L.length && !(cast === false && !out.length)) continue;
-        const fm = fromList(folGeo, fmat, L); fm.customDepthMaterial = FM.depth; const tm = fromList(trunkGeo, mat, L);
+        const fm = fromList(folGeo, fmat, L); fm.customDepthMaterial = FM.depth; const tm = fromList(trunkGeo, tmat, L);
         if (cast) { fm.castShadow = true; tm.castShadow = true; }
         out.push(tm, fm);
       }
@@ -1803,12 +1829,12 @@ export function buildWorld(seed, Q) {
     // picture always turned to the camera, photographed from 8 sides of a birch, an oak and a poplar grown like the
     // island's trees): 2 triangles instead of 20–50 cards, so there can be many more of them
     const DEC_NEAR = 30, decNear = decN.filter((r) => r[2] < DEC_NEAR), decImp = decN.filter((r) => r[2] >= DEC_NEAR).concat(decFL);
-    meshes.dec = decV.map((g, v) => pairL(dtB, g, decNear.filter((_, i) => i % decV.length === v)));
+    meshes.dec = decV.map((g, v) => pairL(dtB, g, decNear.filter((_, i) => i % decV.length === v), matDT));
     void decFar;
     // spruces: detailed geometry for the row near the water, impostors beyond
     const conAll = gen(true, false, Math.round(Q.forest * 0.55)).concat(gen(true, true, Math.round(Q.far * 0.55)));
     const NEAR = Q.spruceLv > 14 ? 30 : 26, conNear = conAll.filter((r) => r[2] < NEAR), conImp = conAll.filter((r) => r[2] >= NEAR);
-    meshes.con = conV.map(([tg, g], v) => pairL(tg, g, conNear.filter((_, i) => i % conV.length === v)));
+    meshes.con = conV.map(([tg, g], v) => pairL(tg, g, conNear.filter((_, i) => i % conV.length === v), matST));
     // (0.0.67) more forest beyond the row by the water, from a stream of its own (the rest keeps its layout): the bank
     // above the cliff and behind it (40–300 m) about 4x as dense, the far background on both banks denser; bushes at
     // the edge of the forest. Broadleaves and bushes as impostors, spruces into the spruce impostors.
@@ -1886,7 +1912,7 @@ export function buildWorld(seed, Q) {
     world_bake = (renderer) => {
       const sc = new THREE.Scene(), cam = new THREE.OrthographicCamera(-IW / 2, IW / 2, IH / 2, -IH / 2, 1, 200);
       const map = FM.depth.map;
-      const albF = new THREE.MeshBasicMaterial({ vertexColors: true, map, alphaTest: 0.5, side: THREE.DoubleSide }), albT = new THREE.MeshBasicMaterial({ vertexColors: true });
+      const albF = new THREE.MeshBasicMaterial({ vertexColors: true, map, alphaTest: 0.5, side: THREE.DoubleSide }), albT = new THREE.MeshBasicMaterial({ vertexColors: true, map: barkTex.spruce.map }); albT.defines = { SPRUCEB: '' }; albT.onBeforeCompile = (sh) => barkHook(sh, albT.defines, barkTex.spruce);
       const nrmSh = (useMap) => new THREE.ShaderMaterial({
         uniforms: { map: { value: map } }, side: THREE.DoubleSide,
         vertexShader: 'varying vec3 vN; varying vec2 vU; void main(){ vN = normal; ' + (useMap ? 'vU = uv;' : 'vU = vec2(0.0);') + ' gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -1964,7 +1990,7 @@ export function buildWorld(seed, Q) {
           vertexShader: 'varying vec3 vN, vW; varying vec2 vU; void main(){ vec4 p = vec4(position, 1.0); vec3 n = normal;\n#ifdef USE_INSTANCING\n p = instanceMatrix * p; n = mat3(instanceMatrix) * n;\n#endif\n vN = n; vW = p.xyz; vU = uv; gl_Position = projectionMatrix * modelViewMatrix * p; }',
           fragmentShader: 'uniform sampler2D map; uniform vec3 uC; uniform float uOut; varying vec3 vN, vW; varying vec2 vU; void main(){\n#ifdef ALPHA\n if (texture2D(map, vU).a < 0.5) discard;\n#endif\n vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0); n = normalize(mix(n, normalize(vW - uC + vec3(0.0, 1e-3, 0.0)), uOut)); gl_FragColor = vec4(n * 0.5 + 0.5, 1.0); }',
         });
-        const alb = (pt) => new THREE.MeshBasicMaterial({ vertexColors: true, map: pt.map || null, alphaTest: pt.alpha ? 0.5 : 0, side: THREE.DoubleSide });
+        const alb = (pt) => { const m = new THREE.MeshBasicMaterial({ vertexColors: true, map: pt.map || null, alphaTest: pt.alpha ? 0.5 : 0, side: THREE.DoubleSide }); if (pt.bark) { m.defines = barkDefs(pt.bark); m.onBeforeCompile = (sh) => barkHook(sh, m.defines, barkTex[pt.bark]); } return m; };
         const prevRT = renderer.getRenderTarget(), prevCol = renderer.getClearColor(new THREE.Color()), prevA = renderer.getClearAlpha(), prevAuto = renderer.autoClear;
         renderer.autoClear = false;
         for (const [rt, mk] of [[A, alb], [Nr, nrm]]) {
@@ -1995,14 +2021,14 @@ export function buildWorld(seed, Q) {
     // the broadleaf models: grown like the island's trees (own meshes, own streams: nothing else changes), moved to the origin
     const LGI = { birch: leafGeo(0.1, 0.045, 'oak'), oak: leafGeo(0.14, 0.055, 'oak'), poplar: leafGeo(0.1, 0.045, 'oak') };
     const grow = (kind, x, z, h) => {
-      const sink = { bark: { rough: new TexAcc(), birch: new TexAcc() }, trunk: new Acc(), leaves: [] }, nT = trunks.length, wOn = WCTX.on;
+      const sink = { bark: barkSet(), trunk: new Acc(), leaves: [] }, nT = trunks.length, wOn = WCTX.on;
       SINK = sink; HOVR = h || 0; WCTX.on = false;
       try { tree(x, z, kind); } finally { SINK = null; HOVR = 0; WCTX.on = wOn; }
       trunks.length = nT;
       const g0 = H(x, z), T = new THREE.Matrix4().makeTranslation(-x, -g0, -z), parts = [];
       let cx = 0, cy = 0, cz = 0; for (const [m] of sink.leaves) { cx += m.elements[12]; cy += m.elements[13]; cz += m.elements[14]; }
       const nl = Math.max(1, sink.leaves.length), c = new V3(cx / nl - x, cy / nl - g0, cz / nl - z);
-      for (const bt of ['rough', 'birch']) if (sink.bark[bt].p.length) parts.push({ geo: sink.bark[bt].build().applyMatrix4(T), map: barkTex[bt], keep: false });
+      for (const bt of BK) if (sink.bark[bt].p.length) parts.push({ geo: sink.bark[bt].build().applyMatrix4(T), map: barkTex[bt].map, bark: bt, keep: false });
       if (sink.trunk.p.length) parts.push({ geo: sink.trunk.build().applyMatrix4(T) });
       if (sink.leaves.length) parts.push({ geo: LGI[kind], leaves: sink.leaves.map(([m, col]) => [m.clone().premultiply(T), col]), out: 0.65, c, keep: true });
       return parts;

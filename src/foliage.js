@@ -271,50 +271,22 @@ export function cardAxes(R, size, outward, mode) {
 }
 
 // ---- tileable bark textures (repeat in both directions) ----
-export function makeBark(kind, size = 256) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = size; const g = cv.getContext('2d'), R = rng(kind === 'birch' ? 515 : 717);
-  const wrapLine = (pts, w, col) => { for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x + dx, y + dy) : g.moveTo(x + dx, y + dy))); g.stroke(); } };
-  if (kind === 'birch') {
-    g.fillStyle = '#e9e5db'; g.fillRect(0, 0, size, size);
-    for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(${150 + R() * 60},${150 + R() * 55},${140 + R() * 50},${0.08 + R() * 0.12})`; g.fillRect(R() * size, R() * size, 4 + R() * 30, 2 + R() * 6); }
-    for (let i = 0; i < 70; i++) { // lenticels: short dark horizontal dashes
-      const x = R() * size, y = R() * size, w = 6 + R() * 26, h = 1 + R() * 2.5;
-      for (const dx of [-size, 0, size]) { g.fillStyle = `rgba(30,28,26,${0.55 + R() * 0.4})`; g.fillRect(x + dx, y, w, h); }
-    }
-    for (let i = 0; i < 10; i++) { // dark patches
-      const x = R() * size, y = R() * size, w = 10 + R() * 30, h = 6 + R() * 14;
-      for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) { g.fillStyle = 'rgba(40,36,32,0.75)'; g.beginPath(); g.ellipse(x + dx, y + dy, w / 2, h / 2, 0, 0, 7); g.fill(); }
-    }
-  } else {
-    g.fillStyle = '#6b5a47'; g.fillRect(0, 0, size, size);
-    const n = 14;
-    for (let k = 0; k < n; k++) { // vertical furrows with periodic wobble
-      const x0 = (k + R() * 0.6) / n * size, ph = R() * 6.28, amp = 3 + R() * 6, cyc = 1 + Math.floor(R() * 3);
-      const pts = []; for (let y = 0; y <= size; y += 8) pts.push([x0 + Math.sin(y / size * Math.PI * 2 * cyc + ph) * amp, y]);
-      wrapLine(pts, 4 + R() * 4, 'rgba(28,22,17,0.85)');
-      wrapLine(pts.map(([x, y]) => [x + 5, y]), 2, 'rgba(150,130,105,0.35)');
-    }
-    for (let i = 0; i < 60; i++) { // cross cracks between furrows
-      const x = R() * size, y = R() * size; wrapLine([[x, y], [x + 8 + R() * 12, y + (R() - 0.5) * 5]], 1.5, 'rgba(30,24,18,0.6)');
-    }
-    const id = g.getImageData(0, 0, size, size), d = id.data;
-    for (let i = 0; i < d.length; i += 4) { const v = (R() - 0.5) * 26; d[i] += v; d[i + 1] += v; d[i + 2] += v; }
-    g.putImageData(id, 0, 0);
-  }
-  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return t;
-}
-
-// accumulator that keeps uvs (for bark)
+// (0.0.97) BARKH.y0: the foot of the tree being built; every vertex keeps its height above it (aBH: the birch's dark
+// foot). opt: { vo: added to v (segments of one trunk continue the texture), swap: the geometry's u runs along (tube
+// geometry), noTex: untextured (u = -1: the spruce's dry twigs) }
+export const BARKH = { y0: 0 };
 export class TexAcc {
-  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; this.W = [[], [], [], []]; }
-  add(geo, colorFn, swayFn, us = 1, vs = 1) {
+  constructor() { this.p = []; this.n = []; this.c = []; this.s = []; this.uv = []; this.h = []; this.W = [[], [], [], []]; this.defNoTex = false; }
+  add(geo, colorFn, swayFn, us = 1, vs = 1, opt) {
     const g = geo.index ? geo.toNonIndexed() : geo, P = g.attributes.position, Nn = g.attributes.normal, UV = g.attributes.uv, v = new THREE.Vector3(), nn = new THREE.Vector3();
+    const o = opt || (this.defNoTex ? { noTex: true } : {}), vo = o.vo || 0;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i); nn.fromBufferAttribute(Nn, i);
       this.p.push(v.x, v.y, v.z); this.n.push(nn.x, nn.y, nn.z);
       const c = colorFn(v, nn); this.c.push(c.r, c.g, c.b); this.s.push(swayFn ? swayFn(v) : 0);
-      this.uv.push(UV ? UV.getX(i) * us : 0, UV ? UV.getY(i) * vs : 0);
+      let a = UV ? UV.getX(i) : 0, b = UV ? UV.getY(i) : 0; if (o.swap) { const t = a; a = b; b = t; }
+      if (o.noTex) this.uv.push(-1, 0); else this.uv.push(a * us, b * vs + vo);
+      this.h.push(v.y - BARKH.y0);
       if (WCTX.on) wpush(this.W, v);
     }
     if (g !== geo) g.dispose(); geo.dispose();
@@ -323,7 +295,8 @@ export class TexAcc {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.setAttribute('sway', new THREE.Float32BufferAttribute(this.s, 1));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.computeBoundingSphere(); wattrs(g, this.W); return g;
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2)); g.setAttribute('aBH', new THREE.Float32BufferAttribute(this.h, 1));
+    g.computeBoundingSphere(); wattrs(g, this.W); return g;
   }
 }
 

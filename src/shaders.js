@@ -518,6 +518,39 @@ const SPOT2 = (() => {
     }`);
   return 'vec3 tSpot_ = vec3(0.0);\n' + c.slice(0, i) + part + c.slice(j);
 })();
+// (0.0.97) the bark textures. BIRCHB: the birch tile is 1.2 m tall (uv.y / 2), every other repeat mirrored left to
+// right; below ~2 m over the tree's foot (aBH) the dark patches of the field grow and merge into the dark foot bark
+// (uBDark: the tile with every pixel a patch; not mirrored, so the foot has no seams). SPRUCEB: every other repeat
+// mirrored top to bottom (the same row meets itself: no seam); uv.x < -0.5 marks the untextured dry twigs.
+const BARK_MAP = `
+  #if defined(BIRCHB)
+  {
+    vec2 uv0 = vMapUv * vec2(1.0, 0.5), gm = vec2(mod(floor(uv0.y), 2.0) > 0.5 ? -1.0 : 1.0, 1.0), uvm = uv0 * gm;
+    vec2 gx = dFdx(uv0), gy = dFdy(uv0);
+    vec3 cw = textureGrad(map, uvm, gx * gm, gy * gm).rgb, cd = textureGrad(uBDark, uv0, gx, gy).rgb;
+    float f = textureGrad(uBField, uvm, gx * gm, gy * gm).r;
+    float thr = 0.56 - 0.4 * smoothstep(1.9, 0.1, vBH), e = f - thr, gr = step(0.002, 0.56 - thr);
+    float k = smoothstep(-0.004, 0.012, e) * gr, z = smoothstep(-0.09, -0.02, e) * (1.0 - k) * gr;
+    vec3 cc = mix(cw, cw * 0.62, z * 0.7); cc = mix(cc, cd, k);
+    diffuseColor.rgb *= cc;
+  }
+  #elif defined(SPRUCEB)
+  if (vMapUv.x > -0.5) {
+    float sg = mod(floor(vMapUv.y), 2.0) > 0.5 ? -1.0 : 1.0; vec2 gm = vec2(1.0, sg);
+    diffuseColor.rgb *= textureGrad(map, vMapUv * gm, dFdx(vMapUv) * gm, dFdy(vMapUv) * gm).rgb;
+  }
+  #else
+  #include <map_fragment>
+  #endif`;
+export function barkHook(sh, defs, bark) {
+  if (!defs || (defs.BIRCHB === undefined && defs.SPRUCEB === undefined)) return;
+  if (defs.BIRCHB !== undefined) {
+    sh.uniforms.uBDark = { value: bark.dark }; sh.uniforms.uBField = { value: bark.field };
+    sh.vertexShader = 'attribute float aBH;\nvarying float vBH;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vBH = aBH;');
+    sh.fragmentShader = 'uniform sampler2D uBDark, uBField;\nvarying float vBH;\n' + sh.fragmentShader;
+  }
+  sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', BARK_MAP);
+}
 export function patch(mat, key, amp = 0, defs = {}) {
   mat.defines = Object.assign({}, mat.defines || {}, key === 'tent' ? { TENT: '' } : {}, defs);
   if (['grass', 'reed', 'flower', 'bankbush', 'forest', 'forestfol', 'leaf', 'leafI', 'foliage', 'bushfol', 'algae'].includes(key) || key.startsWith('imp')) mat.defines.FWRAP = '';
@@ -696,6 +729,7 @@ export function patch(mat, key, amp = 0, defs = {}) {
         #endif
       }
       #include <opaque_fragment>`).replace(/#include <opaque_fragment>(?![\s\S]*#include <opaque_fragment>)/, FIRELIGHT + '#include <opaque_fragment>');
+    barkHook(sh, mat.defines, mat.userData.bark);
   };
   mat.customProgramCacheKey = () => key;
   return mat;
