@@ -697,7 +697,17 @@ export function patch(mat, key, amp = 0, defs = {}) {
           }
           float dn = texture2D(tNoise, vWp.xz*0.19).a*0.55 + texture2D(tNoise, vWp.xz*0.83).g*0.45;
           outgoingLight *= 0.74 + 0.5*dn;
-          outgoingLight *= 1.0 - uWet*0.32*smoothstep(-0.5, 0.6, vWp.y + 1.0);
+          // (0.0.104) wet sand at the water, on every shore: ~30% darker at the waterline, drying over ~40 cm up the
+          // beach (measured across the ground: the height over the slope from the normal), its edge ragged by the noise
+          // (+-10 cm) and grainy; down to the shallow bed seen through the clear edge. With the rain: the larger of the two
+          {
+            vec3 Nw = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+            float slp = clamp(sqrt(max(1.0 - Nw.y * Nw.y, 0.0)) / max(Nw.y, 0.05), 0.03, 2.0);
+            float hd = vWp.y / slp + (texture2D(tNoise, vWp.xz * 0.6).r - 0.5) * 0.2;
+            float wetB = (1.0 - smoothstep(0.0, 0.42, hd)) * smoothstep(-0.15, -0.03, vWp.y);
+            wetB = clamp(wetB * (1.0 + (texture2D(tNoise, vWp.xz * 7.0).a - 0.5) * 0.35), 0.0, 1.0);
+            outgoingLight *= 1.0 - max(uWet*0.32*smoothstep(-0.5, 0.6, vWp.y + 1.0), wetB * 0.3);
+          }
         #endif
         #ifdef LEAF
           float ln = texture2D(tNoise, vWp.xz*1.7 + vWp.y*0.9).a*0.6 + texture2D(tNoise, vWp.zy*2.3 + vWp.x*0.5).g*0.4;
@@ -1067,11 +1077,8 @@ export function waterMaterial() {
         float wet = 0.0;
         for (int k = 1; k <= 4; k++) {
           float fq = fract(fp - 0.055 * float(k)), cq = fq < 0.7 ? smoothstep(0.0, 0.7, fq) : 1.0 - smoothstep(0.7, 1.0, fq);
-          wet = max(wet, (1.1 - 0.25 * float(k)) * smoothstep(sd0 + reach * cq - 0.03, sd0 + reach * cq + 0.03, sd));
+          wet = max(wet, (1.1 - 0.25 * float(k)) * smoothstep(sd0 + reach * cq - 0.08, sd0 + reach * cq + 0.08, sd));
         }
-        // (0.0.102) and always a strip of wet, darker sand right behind the water's edge (from ~0.5 cm of depth: past the
-        // ground's triangles)
-        wet = max(wet, 0.85 * smoothstep(0.004, 0.012, depth));
         wet *= 1.0 - inW;
         float inflow = smoothstep(0.66, 0.74, fp) * (1.0 - smoothstep(0.96, 1.0, fp));
         // (0.0.102) the foam: a thin solid white line on the very edge (4 cm), and behind it a wide band (to ~0.5-0.8 m)
