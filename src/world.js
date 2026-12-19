@@ -275,6 +275,15 @@ export function buildWorld(seed, Q) {
   // soft edge (shaders.js) hides their straight cuts
   const IP = { x0: -45, x1: 84, z0: zc0 - 33, z1: zc0 + 33, step: Q.terr >= 220 ? 0.3 : Q.terr >= 180 ? 0.4 : 0.6 };
   const inIslePatch = (x, z) => x > IP.x0 + 4 && x < IP.x1 - 4 && z > IP.z0 + 4 && z < IP.z1 - 4;
+  // (0.0.101) the island's ground near the waterline (|h| < 0.4 m) smoothed (a 3 x 3 average, 0.35 m apart): its fine
+  // ripples of 1-4 cm gave the triangles' straight cuts at the waterline. The patch and the depth map both take it, so
+  // the water and the ground agree to a few mm and the water's soft edge (shaders.js) runs as a smooth curve
+  const Hs = (x, z) => {
+    const h = H(x, z), w = sm(0.4, 0.08, Math.abs(h)); if (w <= 0) return h;
+    let a = 0; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) a += H(x + i * 0.35, z + j * 0.35);
+    return h + (a / 9 - h) * w;
+  };
+  const inIP = (x, z) => x >= IP.x0 && x <= IP.x1 && z >= IP.z0 && z <= IP.z1;
   const inCliffPatch = (x, z) => { if (x < cxa + 10 || x > cxb - 10) return false; const zc = mz(x), dd = (z - zc) * cliffSide, hw = hwAt(x); return dd > hw - 3 && dd < hw + 18; };
   for (let i = 0; i < tp.count; i++) {
     const x = map(tp.getX(i)), z = mapZ(tp.getZ(i)) + mz(x) * shiftZ(tp.getZ(i));
@@ -306,7 +315,7 @@ export function buildWorld(seed, Q) {
     const { x0, z0, step } = IP, nx = Math.ceil((IP.x1 - x0) / step), nzr = Math.ceil((IP.z1 - z0) / step), A = nx + 1;
     const pos = new Float32Array(A * (nzr + 1) * 3), col = new Float32Array(A * (nzr + 1) * 3), hh = new Float32Array(A * (nzr + 1)), idx = [];
     for (let j = 0; j <= nzr; j++) for (let i = 0; i <= nx; i++) {
-      const x = x0 + i * step, z = z0 + j * step, h = H(x, z), k = j * A + i;
+      const x = x0 + i * step, z = z0 + j * step, h = Hs(x, z), k = j * A + i;
       pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z; hh[k] = h; terrainColor(x, z, h).toArray(col, k * 3);
     }
     for (let j = 0; j < nzr; j++) for (let i = 0; i < nx; i++) { const a0 = j * A + i; idx.push(a0, a0 + A, a0 + 1, a0 + 1, a0 + A, a0 + A + 1); }
@@ -491,7 +500,7 @@ export function buildWorld(seed, Q) {
     const W = 1536, Hh = 768, box = U.uDepthBox.value.set(-480, -240, 960, 480), d = new Uint16Array(W * Hh);
     for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
       const wx = box.x + (x + 0.5) / W * box.z, wz = box.y + (y + 0.5) / Hh * box.w;
-      d[y * W + x] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, -H(wx, wz) / 4)));
+      d[y * W + x] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, -(inIP(wx, wz) ? Hs(wx, wz) : H(wx, wz)) / 4)));
     }
     const tex = new THREE.DataTexture(d, W, Hh, THREE.RedFormat, THREE.HalfFloatType); tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
     if (U.tDepth.value) U.tDepth.value.dispose(); U.tDepth.value = tex;
@@ -2195,7 +2204,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, islandE, mz, HW, zc0, irx, irz, trunks, rockList, rockReach, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
+  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, Hshore: Hs, islandE, mz, HW, zc0, irx, irz, trunks, rockList, rockReach, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
 }
 
 export function disposeGroup(g) {

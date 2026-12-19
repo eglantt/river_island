@@ -1039,23 +1039,50 @@ export function waterMaterial() {
           float gf = pow(max(dot(R, Lf), 0.0), 70.0) * 3.0 + pow(max(dot(R, Lf), 0.0), 9.0) * 0.12;
           col += vec3(1.0, 0.45, 0.13) * gf * uFireW.w * 40.0 / (30.0 + df * df);
         }
-        // shoreline foam
-        float fn = texture2D(tNoise, vWp.xz*0.35 - vec2(uTime*0.05, 0.0)).a; // drifts downstream (+x)
-        float foam = (1.0 - smoothstep(0.0, 0.07, depth + (fn - 0.5)*0.06 + 0.03*sin(uTime*0.9 + fn*5.0))) * (0.5 + 0.5*fn);
-        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.32); // (0.0.100) x1.45 (was 0.22)
+        // (0.0.101) the waterline and its swash. sd: the distance to the shore in metres (the depth over the bed's slope,
+        // both from the depth map). The water is seen from sd0 (1 cm of depth: past the ground's triangles) plus the swash:
+        // every 8-10 s it draws back 8-25 cm and runs in again. Its phase is a smooth field along the shore (~0.1-0.2 of a
+        // cycle a metre, independent past 6-8 m, drifting over minutes: no borders between stretches), its reach another
+        // (8-25 cm, changing over 5-10 m) and a little different each cycle. A cycle wraps at full inflow (the edge at
+        // sd0), so nothing jumps. The edge is soft by the pixel's size (no shimmer); behind a retreat the sand stays wet
+        // for ~2 s
+        float slope = 0.04;
+        if (depth < 1.79) { // inside the depth map (no step in sd: its fwidth would draw a line)
+          vec2 dpx = vec2(0.35 / uDepthBox.z, 0.0), dpz = vec2(0.0, 0.35 / uDepthBox.w);
+          slope = clamp(length(vec2(texture2D(tDepth, duv + dpx).r - texture2D(tDepth, duv - dpx).r, texture2D(tDepth, duv + dpz).r - texture2D(tDepth, duv - dpz).r)) * 4.0 / 0.7, 0.03, 1.5);
+        }
+        float sd = depth / slope, sd0 = 0.01 / slope;
+        float ph = uTime / 9.0 + 1.4 * texture2D(tNoise, vWp.xz / 30.0 + vec2(uTime * 0.002, 0.0)).r + 0.8 * texture2D(tNoise, vWp.xz / 70.0 - vec2(0.0, uTime * 0.0013)).b;
+        float cyc = floor(ph), fp = ph - cyc;
+        float reach = mix(0.08, 0.25, smoothstep(0.3, 0.7, texture2D(tNoise, vWp.xz / 45.0 + 0.37).g)) * (0.8 + 0.4 * fract(sin(cyc * 12.9898 + 4.1) * 43758.5453));
+        // back (0 -> 0.7 of the cycle, ~6 s, slowing) and in again (0.7 -> 1, ~2.7 s)
+        float cN = fp < 0.7 ? smoothstep(0.0, 0.7, fp) : 1.0 - smoothstep(0.7, 1.0, fp);
+        float edgeN = sd0 + reach * cN, aa = clamp(fwidth(sd), 0.01, 0.3);
+        float inW = smoothstep(edgeN - aa, edgeN + aa, sd);                       // 1 where the water is seen
+        // wet: where the edge was over the last ~2 s (four looks back, fading), soft
+        float wet = 0.0;
+        for (int k = 1; k <= 4; k++) {
+          float fq = fract(fp - 0.055 * float(k)), cq = fq < 0.7 ? smoothstep(0.0, 0.7, fq) : 1.0 - smoothstep(0.7, 1.0, fq);
+          wet = max(wet, (1.1 - 0.25 * float(k)) * smoothstep(sd0 + reach * cq - 0.03, sd0 + reach * cq + 0.03, sd));
+        }
+        wet *= 1.0 - inW;
+        float inflow = smoothstep(0.66, 0.74, fp) * (1.0 - smoothstep(0.96, 1.0, fp));
+        // the foam: a band just behind the edge, fuller as the water runs in; its pattern drifts slower (was 0.05)
+        float fn = texture2D(tNoise, vWp.xz*0.35 - vec2(uTime*0.02, 0.0)).a; // drifts downstream (+x)
+        float foam = (1.0 - smoothstep(0.0, 0.3 + 0.2 * inflow, sd - edgeN + (fn - 0.5) * 0.1)) * inW * (0.55 + 0.45*fn) * (0.75 + 0.35 * inflow);
+        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.33); // x1.5 (was 0.22)
         col += vec3(0.75, 0.8, 1.0) * uFlash * 0.5;
         float clearW = 1.0 - smoothstep(0.35, 1.7, depth); // ~5 m strip along the shore
-        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW), 0.0, 1.0); // (0.0.100) the foam's share is added after the soft edge
+        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW), 0.0, 1.0);
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
         // (0.0.99) the torch clears the shallows, but not the last ~25 cm at the waterline: there the edge stays seen
         alpha = mix(alpha, alpha * 0.35, fSpot * smoothstep(0.04, 0.3, depth));
-        // (0.0.99) a soft waterline: the water fades out over its last ~3 cm of depth (from the smooth depth map), so the
-        // edge follows a smooth curve, not the straight cuts of the ground's triangles
-        alpha *= smoothstep(0.0, 0.035, depth);
-        // (0.0.100) the foam is not under the soft edge: seen right up to the waterline (all but its last ~1 cm), and
-        // x1.45 as opaque (0.15 -> 0.22)
-        alpha = clamp(alpha + clamp(foam, 0.0, 1.0) * 0.22 * smoothstep(0.0, 0.01, depth), 0.0, 1.0);
+        alpha *= inW;
+        alpha = clamp(alpha + clamp(foam, 0.0, 1.0) * 0.225, 0.0, 1.0); // the foam x1.5 as opaque (was 0.15)
+        // the wet sand left behind: darker, with a faint sheen of the sky
+        col = mix(col, refl * 0.12 * (0.4 + fres), wet);
+        alpha = max(alpha, wet * 0.22);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
         // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
         // surface itself (ripples, glints, sky) is left as it is
