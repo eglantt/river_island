@@ -1479,10 +1479,14 @@ export function buildWorld(seed, Q) {
   // flowers (0.0.104): six species drawn by code after the user's photos (flowers.js) - cosmos, buttercup, meadow
   // cranesbill, oxeye daisy, cornflower, poppy - each a whole plant (head, stem, leaves) in one atlas; clumps of one
   // species each. flowerPts: heads for the butterflies to land on (not the small buttercups)
-  const flowerPts = [];
+  // (0.0.105) the new flowers go with the vegetation mode "Realism", the old stars with "Generation" (and on Low, where
+  // Realism is off: there the new ones are not built). Both are placed on the same clumps; setFlowerMode shows one and
+  // fills flowerPts (the same array the fauna holds) with its heads
+  const flowerPts = [], flowerPtsR = [], flowerPtsG = [];
   {
-    const det = Q.terr >= 220 ? 2 : Q.terr >= 180 ? 1 : 0;
-    const atlas = new THREE.CanvasTexture(makeFlowerAtlas(Q.atlas >= 320 ? 1024 : 512)); atlas.colorSpace = THREE.SRGBColorSpace; atlas.anisotropy = 4;
+    const lowQ = Q.terr < 180, det = Q.terr >= 220 ? 2 : 1;
+    let atlas = null;
+    if (!lowQ) { atlas = new THREE.CanvasTexture(makeFlowerAtlas(1024)); atlas.colorSpace = THREE.SRGBColorSpace; atlas.anisotropy = 4; }
     const fMat = patch(new THREE.MeshLambertMaterial({ vertexColors: true, map: atlas, alphaTest: 0.45, side: THREE.DoubleSide }), 'flower', 0.55, { HIDECAMP: '' });
     const SHARE = { daisy: 0.22, buttercup: 0.22, geranium: 0.17, cornflower: 0.17, cosmos: 0.11, poppy: 0.11 };
     const SPREAD = { daisy: 1, buttercup: 1.2, geranium: 1, cornflower: 1, cosmos: 0.7, poppy: 0.7 };
@@ -1495,8 +1499,8 @@ export function buildWorld(seed, Q) {
     const white = new THREE.Color(1, 1, 1), white2 = new THREE.Color();
     meshes.flowers = FLOWER_KINDS.map((kind) => {
       const own = clusters.filter((c) => c[2] === kind); if (!own.length) return null;
-      const { geo, head } = flowerGeometry(kind, det);
-      return instanced(geo, fMat, Math.round(Q.flowers * SHARE[kind]), (d) => {
+      const { geo, head } = lowQ ? { geo: new THREE.BufferGeometry(), head: new THREE.Vector3() } : flowerGeometry(kind, det);
+      return instanced(geo, fMat, lowQ ? 0 : Math.round(Q.flowers * SHARE[kind]), (d) => {
         for (let t = 0; t < 8; t++) {
           const cl = own[Math.floor(R() * own.length)], rr = cl[3] * Math.sqrt(-2 * Math.log(R() + 1e-6)) * 0.6, an = R() * 6.28;
           const x = cl[0] + Math.cos(an) * rr, z = cl[1] + Math.sin(an) * rr;
@@ -1504,15 +1508,51 @@ export function buildWorld(seed, Q) {
           // (11.12) never through a stone, a trunk, a stump or a bush: right up to them, not inside
           if (stoneTop(x, z) > H(x, z) - 0.02 || trunks.some(([tx, tz, tr]) => (tx - x) ** 2 + (tz - z) ** 2 < tr * tr) || bushList.some(([bx, bz, br]) => (bx - x) ** 2 + (bz - z) ** 2 < (br * 0.8) ** 2)) continue;
           const sc = 0.8 + R() * 0.4, yaw = R() * 6.28; d.position.set(x, H(x, z) - 0.01, z); d.rotation.set(0, yaw, 0); d.scale.set(sc, sc, sc);
-          if (kind !== 'buttercup' && flowerPts.filter((q) => q.kind === kind).length < 18 && R() < 0.3) {
+          if (kind !== 'buttercup' && flowerPtsR.filter((q) => q.kind === kind).length < 18 && R() < 0.3) {
             const hx = head.x * sc, hz = head.z * sc, c = Math.cos(yaw), sn = Math.sin(yaw);
-            const fp = new THREE.Vector3(x + c * hx + sn * hz, H(x, z) - 0.01 + head.y * sc + FLOWER_SIZE[kind] * 0.15, z - sn * hx + c * hz); fp.kind = kind; flowerPts.push(fp);
+            const fp = new THREE.Vector3(x + c * hx + sn * hz, H(x, z) - 0.01 + head.y * sc + FLOWER_SIZE[kind] * 0.15, z - sn * hx + c * hz); fp.kind = kind; flowerPtsR.push(fp);
           }
           return white2.copy(white).multiplyScalar(0.9 + R() * 0.15);
         }
         return null;
       });
     }).filter(Boolean);
+    // the old stars (as up to 0.0.103): six petals on a stem, one colour per clump (from the clump's place)
+    {
+      const pos = [], col = [], sw = [], nor = [];
+      const stem = C('#3f6b2a'), petals = 6;
+      pos.push(-0.006, 0, 0, 0.006, 0, 0, 0, 1, 0); col.push(stem.r, stem.g, stem.b, stem.r, stem.g, stem.b, stem.r, stem.g, stem.b); sw.push(0, 0, 1); nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+      for (let k = 0; k < petals; k++) {
+        const a0 = k / petals * 6.283, a1 = (k + 0.5) / petals * 6.283, a2 = (k + 1) / petals * 6.283, r = 0.065;
+        pos.push(0, 0.99, 0, Math.cos(a0) * r * 0.5, 1, Math.sin(a0) * r * 0.5, Math.cos(a1) * r, 1.03, Math.sin(a1) * r);
+        pos.push(0, 0.99, 0, Math.cos(a1) * r, 1.03, Math.sin(a1) * r, Math.cos(a2) * r * 0.5, 1, Math.sin(a2) * r * 0.5);
+        for (let q = 0; q < 6; q++) { col.push(1, 1, 1); sw.push(1); nor.push(0, 1, 0); }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setAttribute('sway', new THREE.Float32BufferAttribute(sw, 1)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      const pal = ['#ffffff', '#ffd21f', '#ffe36b', '#a77bff', '#ff7fb0', '#6f8dff'].map((h) => C(h).multiplyScalar(1.25));
+      const palOf = (c) => pal[Math.floor(Math.abs(Math.sin(c[0] * 12.9898 + c[1] * 78.233) * 43758.5453) % 1 * pal.length)];
+      meshes.flowersG = instanced(g, patch(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 'flower', 0.55, { NOFLIP: '', HIDECAMP: '' }), Q.flowers, (d) => {
+        if (!clusters.length) return null;
+        for (let t = 0; t < 8; t++) {
+          const cl = clusters[Math.floor(R() * clusters.length)], rr = cl[3] * Math.sqrt(-2 * Math.log(R() + 1e-6)) * 0.6, an = R() * 6.28;
+          const x = cl[0] + Math.cos(an) * rr, z = cl[1] + Math.sin(an) * rr;
+          if (!onIsland(x, z) || H(x, z) < 0.35) continue;
+          if (stoneTop(x, z) > H(x, z) - 0.02 || trunks.some(([tx, tz, tr]) => (tx - x) ** 2 + (tz - z) ** 2 < tr * tr) || bushList.some(([bx, bz, br]) => (bx - x) ** 2 + (bz - z) ** 2 < (br * 0.8) ** 2)) continue;
+          const h = 0.22 + R() * 0.28; d.position.set(x, H(x, z) - 0.02, z); d.rotation.set(0, R() * 6.28, 0); d.scale.set(1, h, 1);
+          if (flowerPtsG.length < 90 && R() < 0.3) flowerPtsG.push(new THREE.Vector3(x, H(x, z) + h + 0.03, z));
+          return palOf(cl);
+        }
+        return null;
+      });
+    }
+    var setFlowerMode = (real) => {
+      const r = !!real && !lowQ;
+      meshes.flowers.forEach((m) => { m.visible = r; }); meshes.flowersG.visible = !r;
+      flowerPts.length = 0; flowerPts.push(...(r ? flowerPtsR : flowerPtsG));
+    };
+    setFlowerMode(false);
   }
   // reeds along all shores (island + near banks)
   sec(8);
@@ -2210,7 +2250,7 @@ export function buildWorld(seed, Q) {
   if (!spawn) spawn = [0, zc0];
 
   WCTX.on = false; WCTX.cur = null;
-  return { demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, Hshore: Hs, islandE, mz, HW, zc0, irx, irz, trunks, rockList, rockReach, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
+  return { setFlowerMode, demoKit: () => world_demo && Object.assign({ bushGeo: bushImpGeo, FM }, world_demo), demoPts, bushList, lilyStat: () => world_lilyStat, cliffRoots: () => world_cliffRoots, snakeBank, bar: Object.assign({ q: tbQ, frame: tbFrame, halfW: tbHalfW }, TB), bakeImpostors: (r) => world_bake(r), disposeExtra: () => world_dispose(), group, meshes, sandbar: sbC(), hwAt, SG, N, cliff: { x: cliffX, side: cliffSide, top: cliffTop, off: cliffOff }, horizonEl, horizonMtn, mh, H, Hmesh, Hshore: Hs, islandE, mz, HW, zc0, irx, irz, trunks, rockList, rockReach, flowerPts, reedPts, reedBeds, forestNear, spawn, onIsland, campSpot, islandTrees, snags: snagList, perches: perchList, stoneTop, shadowProxies };
 }
 
 export function disposeGroup(g) {

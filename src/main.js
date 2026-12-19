@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.104 alpha';
+const VERSION = '0.0.105 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -142,6 +142,7 @@ function disposeVeg() {
 }
 function buildVeg() {
   disposeVeg();
+  if (world && world.setFlowerMode) world.setFlowerMode(vegOn()); // (0.0.105) the new flowers with Realism, the old stars with Generation
   if (!vegOn() || !world) return;
   const med = tierKey === 'med', Qv = { atlas: Q.atlas, bloom: Q.bloom, shadows: Q.shadows };
   const g = createGrass2(world, Qv, scene, med ? { blades: 48, cards: 12.2 } : {});
