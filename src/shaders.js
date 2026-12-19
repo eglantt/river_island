@@ -1042,10 +1042,10 @@ export function waterMaterial() {
         // shoreline foam
         float fn = texture2D(tNoise, vWp.xz*0.35 - vec2(uTime*0.05, 0.0)).a; // drifts downstream (+x)
         float foam = (1.0 - smoothstep(0.0, 0.07, depth + (fn - 0.5)*0.06 + 0.03*sin(uTime*0.9 + fn*5.0))) * (0.5 + 0.5*fn);
-        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.22);
+        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.32); // (0.0.100) x1.45 (was 0.22)
         col += vec3(0.75, 0.8, 1.0) * uFlash * 0.5;
         float clearW = 1.0 - smoothstep(0.35, 1.7, depth); // ~5 m strip along the shore
-        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
+        float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW), 0.0, 1.0); // (0.0.100) the foam's share is added after the soft edge
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
         // (0.0.99) the torch clears the shallows, but not the last ~25 cm at the waterline: there the edge stays seen
@@ -1053,6 +1053,9 @@ export function waterMaterial() {
         // (0.0.99) a soft waterline: the water fades out over its last ~3 cm of depth (from the smooth depth map), so the
         // edge follows a smooth curve, not the straight cuts of the ground's triangles
         alpha *= smoothstep(0.0, 0.035, depth);
+        // (0.0.100) the foam is not under the soft edge: seen right up to the waterline (all but its last ~1 cm), and
+        // x1.45 as opaque (0.15 -> 0.22)
+        alpha = clamp(alpha + clamp(foam, 0.0, 1.0) * 0.22 * smoothstep(0.0, 0.01, depth), 0.0, 1.0);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
         // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
         // surface itself (ripples, glints, sky) is left as it is

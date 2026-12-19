@@ -271,7 +271,9 @@ export function buildWorld(seed, Q) {
     return sm(0.27 + nz * 0.12, 0.4 + nz * 0.12 + 0.05 * n2, h) * (1 - Math.max(barK, sbK));
   };
   // fine-grid patch over the island and its tail bar (shoreline, wet band and grass edge without grid steps)
-  const IP = { x0: -45, x1: 84, z0: zc0 - 33, z1: zc0 + 33, step: Q.terr >= 180 ? 0.5 : 0.8 };
+  // (0.0.100) finer (was 0.5 / 0.8): the triangles keep within ~1 cm of the true height at the waterline, so the water's
+  // soft edge (shaders.js) hides their straight cuts
+  const IP = { x0: -45, x1: 84, z0: zc0 - 33, z1: zc0 + 33, step: Q.terr >= 220 ? 0.3 : Q.terr >= 180 ? 0.4 : 0.6 };
   const inIslePatch = (x, z) => x > IP.x0 + 4 && x < IP.x1 - 4 && z > IP.z0 + 4 && z < IP.z1 - 4;
   const inCliffPatch = (x, z) => { if (x < cxa + 10 || x > cxb - 10) return false; const zc = mz(x), dd = (z - zc) * cliffSide, hw = hwAt(x); return dd > hw - 3 && dd < hw + 18; };
   for (let i = 0; i < tp.count; i++) {
