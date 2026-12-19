@@ -285,8 +285,9 @@ export const CUP = {
   buttercup: (t) => 0.42 * Math.pow(t, 1.8),
   geranium: (t) => 0.22 * Math.pow(t, 1.6),
   cornflower: (t) => 0.3 * Math.pow(t, 1.3),
-  daisy: (t) => (t < 0.38 ? 0.1 * (1 - (t / 0.38) ** 2) : -0.04 * ((t - 0.38) / 0.62) ** 2),
-  cosmos: (t) => (t < 0.27 ? 0.08 * (1 - (t / 0.27) ** 2) : 0.06 * ((t - 0.27) / 0.73) ** 1.5),
+  // (0.0.106) more body: the daisy's rays droop towards their tips, the cosmos a shallow bowl
+  daisy: (t) => (t < 0.38 ? 0.12 * (1 - (t / 0.38) ** 2) : -0.16 * ((t - 0.38) / 0.62) ** 1.6),
+  cosmos: (t) => (t < 0.27 ? 0.08 * (1 - (t / 0.27) ** 2) : 0.17 * ((t - 0.27) / 0.73) ** 1.5),
 };
 export const FLOWER_STEM = { cosmos: [0.6, 0.9], buttercup: [0.3, 0.5], geranium: [0.4, 0.6], daisy: [0.3, 0.5], cornflower: [0.4, 0.6], poppy: [0.3, 0.5] };
 
@@ -332,9 +333,9 @@ export function flowerGeometry(kind, det = 2, seed = 1) {
   // the head
   const top = curve.getPoint(1), hm = new THREE.Matrix4().compose(top.clone().add(new THREE.Vector3(0, r * 0.08, 0)), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -tilt)), new THREE.Vector3(1, 1, 1));
   {
-    const rings = [3, 3, 4][det], seg = [12, 16, 20][det], pos = [], uv = [], idx = [], [u0, v0, sz] = headUV(ki);
+    const rings = [3, 4, 5][det], seg = [12, 16, 20][det], pos = [], uv = [], idx = [], [u0, v0, sz] = headUV(ki);
     for (let i = 0; i <= rings; i++) for (let j = 0; j <= seg; j++) {
-      const t = i / rings, a = j / seg * Math.PI * 2;
+      const t = Math.pow(i / rings, 1.3), a = j / seg * Math.PI * 2;   // (0.0.106) rings closer at the centre: the disc's dome
       pos.push(Math.cos(a) * t * r, CUP[kind](t) * r, Math.sin(a) * t * r); uv.push(u0 + sz * (0.5 + 0.5 * t * Math.cos(a)), v0 + sz * (0.5 + 0.5 * t * Math.sin(a)));
     }
     for (let i = 0; i < rings; i++) for (let j = 0; j < seg; j++) { const a = i * (seg + 1) + j, b = a + seg + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
@@ -347,7 +348,7 @@ export function flowerGeometry(kind, det = 2, seed = 1) {
     // the seed capsule: a rounded barrel with a flat ribbed lid, standing in the cup
     const g = new THREE.SphereGeometry(r * 0.17, [6, 8, 10][det], 5); g.scale(1, 1.15, 1); g.translate(0, r * 0.26, 0); add(g, hm, () => 1, () => swUV(SW.caps));
     const l = new THREE.CylinderGeometry(r * 0.2, r * 0.15, r * 0.035, [6, 8, 10][det]); l.translate(0, r * 0.45, 0); add(l, hm, () => 1, () => swUV(SW.lid), 0.85);
-  } else { const g = new THREE.ConeGeometry(r * 0.22, r * 0.3, [4, 5, 6][det]); g.rotateX(Math.PI); g.translate(0, -r * 0.02, 0); add(g, hm, () => 1, () => swUV(SW.calyx)); }
+  } else { const g = new THREE.ConeGeometry(r * 0.22, r * 0.3, [4, 5, 6][det], 1, true); g.rotateX(Math.PI); g.translate(0, -r * 0.2, 0); add(g, hm, () => 1, () => swUV(SW.calyx)); } // (0.0.106) its rim well under the head, no cap (it showed through the disc as a green hexagon)
   // leaves: basal round the foot, and on the stem (40% larger than in the first models)
   const L = { cosmos: [0.03, 0.09], buttercup: [0.06, 0.06], geranium: [0.08, 0.08], daisy: [0.035, 0.07], cornflower: [0.012, 0.09], poppy: [0.04, 0.11] }[kind];
   const basal = { cosmos: 0, buttercup: 4, geranium: 3, daisy: 5, cornflower: 2, poppy: 4 }[kind], onStem = { cosmos: 5, buttercup: 1, geranium: 2, daisy: 2, cornflower: 4, poppy: 1 }[kind];
