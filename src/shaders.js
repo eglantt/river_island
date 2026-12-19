@@ -1046,10 +1046,12 @@ export function waterMaterial() {
         // (8-25 cm, changing over 5-10 m) and a little different each cycle. A cycle wraps at full inflow (the edge at
         // sd0), so nothing jumps. The edge is soft by the pixel's size (no shimmer); behind a retreat the sand stays wet
         // for ~2 s
-        float slope = 0.04;
+        float slope = 0.04; vec2 offN = vec2(0.0, 1.0);   // offN: away from the shore (towards the deep)
         if (depth < 1.79) { // inside the depth map (no step in sd: its fwidth would draw a line)
           vec2 dpx = vec2(0.35 / uDepthBox.z, 0.0), dpz = vec2(0.0, 0.35 / uDepthBox.w);
-          slope = clamp(length(vec2(texture2D(tDepth, duv + dpx).r - texture2D(tDepth, duv - dpx).r, texture2D(tDepth, duv + dpz).r - texture2D(tDepth, duv - dpz).r)) * 4.0 / 0.7, 0.03, 1.5);
+          vec2 gd = vec2(texture2D(tDepth, duv + dpx).r - texture2D(tDepth, duv - dpx).r, texture2D(tDepth, duv + dpz).r - texture2D(tDepth, duv - dpz).r);
+          slope = clamp(length(gd) * 4.0 / 0.7, 0.03, 1.5);
+          if (dot(gd, gd) > 1e-10) offN = normalize(gd);
         }
         float sd = depth / slope, sd0 = 0.01 / slope;
         float ph = uTime / 9.0 + 1.4 * texture2D(tNoise, vWp.xz / 30.0 + vec2(uTime * 0.002, 0.0)).r + 0.8 * texture2D(tNoise, vWp.xz / 70.0 - vec2(0.0, uTime * 0.0013)).b;
@@ -1065,12 +1067,29 @@ export function waterMaterial() {
           float fq = fract(fp - 0.055 * float(k)), cq = fq < 0.7 ? smoothstep(0.0, 0.7, fq) : 1.0 - smoothstep(0.7, 1.0, fq);
           wet = max(wet, (1.1 - 0.25 * float(k)) * smoothstep(sd0 + reach * cq - 0.03, sd0 + reach * cq + 0.03, sd));
         }
+        // (0.0.102) and always a strip of wet, darker sand right behind the water's edge (from ~0.5 cm of depth: past the
+        // ground's triangles)
+        wet = max(wet, 0.85 * smoothstep(0.004, 0.012, depth));
         wet *= 1.0 - inW;
         float inflow = smoothstep(0.66, 0.74, fp) * (1.0 - smoothstep(0.96, 1.0, fp));
-        // the foam: a band just behind the edge, fuller as the water runs in; its pattern drifts slower (was 0.05)
-        float fn = texture2D(tNoise, vWp.xz*0.35 - vec2(uTime*0.02, 0.0)).a; // drifts downstream (+x)
-        float foam = (1.0 - smoothstep(0.0, 0.3 + 0.2 * inflow, sd - edgeN + (fn - 0.5) * 0.1)) * inW * (0.55 + 0.45*fn) * (0.75 + 0.35 * inflow);
-        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.55, 0.55, 0.5), clamp(foam, 0.0, 1.0)*0.33); // x1.5 (was 0.22)
+        // (0.0.102) the foam: a thin solid white line on the very edge (4 cm), and behind it a wide band (to ~0.5-0.8 m)
+        // with large clear patches (~0.3-1 m). The patches ride with the water (in on the inflow, out on the backwash,
+        // drifting downstream), the foam comes in dense and melts away as the water draws back (patches grow and merge;
+        // ~2-3 s after the inflow little is left). A cycle starts at full inflow with the patches all closed, so the
+        // pattern changes unseen. Whiter than before (x0.9 of the light, was 0.55): seen on sunlit sand too
+        float dd = sd - edgeN;
+        vec2 pw = vWp.xz - offN * reach * cN;
+        float fn = texture2D(tNoise, pw * 0.3 - vec2(uTime * 0.02, cyc * 0.37)).a;
+        float fn2 = texture2D(tNoise, pw * 0.11 + vec2(cyc * 0.21, uTime * 0.006)).b;
+        float fP = fn * 0.65 + fn2 * 0.35;
+        float decay = fp < 0.7 ? smoothstep(0.0, 0.45, fp) : 0.15 * (1.0 - smoothstep(0.85, 1.0, fp));
+        float wB = 0.5 + 0.3 * inflow;
+        float band = (1.0 - smoothstep(0.35 * wB, wB, dd + (fP - 0.5) * 0.25)) * (1.0 - smoothstep(0.55, 1.0, decay));
+        float thr = mix(0.3, 0.62, decay) + 0.12 * smoothstep(0.08, wB, dd), aN = max(fwidth(fP), 0.05);
+        float patchy = smoothstep(thr - aN, thr + aN, fP);
+        float line = (1.0 - smoothstep(0.04, 0.04 + aa, dd)) * (0.7 + 0.3 * inflow) * (1.0 - 0.5 * decay);
+        float foam = max(line, band * patchy * (0.95 - 0.25 * decay)) * inW;
+        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.88, 0.9, 0.92), clamp(foam, 0.0, 1.0)*0.33); // x1.5 opaque (was 0.22)
         col += vec3(0.75, 0.8, 1.0) * uFlash * 0.5;
         float clearW = 1.0 - smoothstep(0.35, 1.7, depth); // ~5 m strip along the shore
         float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW), 0.0, 1.0);
@@ -1082,7 +1101,7 @@ export function waterMaterial() {
         alpha = clamp(alpha + clamp(foam, 0.0, 1.0) * 0.225, 0.0, 1.0); // the foam x1.5 as opaque (was 0.15)
         // the wet sand left behind: darker, with a faint sheen of the sky
         col = mix(col, refl * 0.12 * (0.4 + fres), wet);
-        alpha = max(alpha, wet * 0.22);
+        alpha = max(alpha, wet * 0.3);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
         // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
         // surface itself (ripples, glints, sky) is left as it is
