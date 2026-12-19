@@ -1016,7 +1016,7 @@ export function waterMaterial() {
         // (flashlight) a hand torch on the water: a glint of its lens on the waves, and its spot on the surface (the light
         // the water scatters back); uFlashP: position, strength (0: off); uFlashD: direction, cos of the outer edge;
         // uFlashC: colour, cos of the inner edge
-        float fSpot = 0.0;
+        float fSpot = 0.0; vec3 lampL = vec3(0.0);   // (0.0.103) lampL: the torch's and the fire's light on the foam
         if (uFlashP.w > 0.001) {
           vec3 Lh = uFlashP.xyz - vWp; float dh = length(Lh); Lh /= dh;
           float cone = smoothstep(uFlashD.w, uFlashC.w, dot(-Lh, uFlashD.xyz));
@@ -1031,6 +1031,7 @@ export function waterMaterial() {
           col += uFlashC.rgb * uFlashP.w * cone * (gh * 0.8 * dG + 0.007 * (0.5 + 0.5 * max(dot(N, Lh), 0.0)) * (1.0 - fres) * dK);
           // (0.0.80) the shallows in the spot: the water turns clearer there, the lit bottom shows through (below)
           fSpot = clamp(uFlashP.w * cone * dK * 8.0, 0.0, 1.0) * (1.0 - smoothstep(0.25, 1.1, depth));
+          lampL += uFlashC.rgb * uFlashP.w * cone * dK * max(Lh.y, 0.0) * 11.0;
         }
         // (0.0.74) the campfire on the water at night: a trembling orange path towards the eye, on the real waves; weaker
         // with distance from the fire, none by day (uFireW: fire position, strength)
@@ -1038,6 +1039,7 @@ export function waterMaterial() {
           vec3 Lf = uFireW.xyz - vWp; float df = length(Lf); Lf /= df;
           float gf = pow(max(dot(R, Lf), 0.0), 70.0) * 3.0 + pow(max(dot(R, Lf), 0.0), 9.0) * 0.12;
           col += vec3(1.0, 0.45, 0.13) * gf * uFireW.w * 40.0 / (30.0 + df * df);
+          lampL += vec3(1.0, 0.6, 0.29) * uFireW.w * 0.8 / (6.0 + df * df);   // faint: the fire is far from the water
         }
         // (0.0.101) the waterline and its swash. sd: the distance to the shore in metres (the depth over the bed's slope,
         // both from the depth map). The water is seen from sd0 (1 cm of depth: past the ground's triangles) plus the swash:
@@ -1079,17 +1081,21 @@ export function waterMaterial() {
         // pattern changes unseen. Whiter than before (x0.9 of the light, was 0.55): seen on sunlit sand too
         float dd = sd - edgeN;
         vec2 pw = vWp.xz - offN * reach * cN;
-        float fn = texture2D(tNoise, pw * 0.3 - vec2(uTime * 0.02, cyc * 0.37)).a;
-        float fn2 = texture2D(tNoise, pw * 0.11 + vec2(cyc * 0.21, uTime * 0.006)).b;
+        // (0.0.103) a new pattern each cycle, but changed late in the backwash (0.6 of the cycle) when the wide foam is gone:
+        // unseen (it was changed at full inflow, in plain sight)
+        float cycP = floor(ph - 0.6);
+        float fn = texture2D(tNoise, pw * 0.3 - vec2(uTime * 0.02, cycP * 0.37)).a;
+        float fn2 = texture2D(tNoise, pw * 0.11 + vec2(cycP * 0.21, uTime * 0.006)).b;
         float fP = fn * 0.65 + fn2 * 0.35;
-        float decay = fp < 0.7 ? smoothstep(0.0, 0.45, fp) : 0.15 * (1.0 - smoothstep(0.85, 1.0, fp));
-        float wB = 0.5 + 0.3 * inflow;
+        // (0.0.103) the foam comes in with the water: grows from the edge through the inflow (it popped up whole)
+        float decay = fp < 0.7 ? smoothstep(0.0, 0.45, fp) : 1.0 - smoothstep(0.7, 0.88, fp);
+        float wB = (0.5 + 0.3 * inflow) * (fp < 0.7 ? 1.0 : mix(0.2, 1.0, smoothstep(0.7, 0.95, fp)));
         float band = (1.0 - smoothstep(0.35 * wB, wB, dd + (fP - 0.5) * 0.25)) * (1.0 - smoothstep(0.55, 1.0, decay));
         float thr = mix(0.3, 0.62, decay) + 0.12 * smoothstep(0.08, wB, dd), aN = max(fwidth(fP), 0.05);
         float patchy = smoothstep(thr - aN, thr + aN, fP);
         float line = (1.0 - smoothstep(0.04, 0.04 + aa, dd)) * (0.7 + 0.3 * inflow) * (1.0 - 0.5 * decay);
         float foam = max(line, band * patchy * (0.95 - 0.25 * decay)) * inW;
-        col = mix(col, (uAmb + uSunCol*uSunVis)*vec3(0.88, 0.9, 0.92), clamp(foam, 0.0, 1.0)*0.33); // x1.5 opaque (was 0.22)
+        col = mix(col, (uAmb + uSunCol*uSunVis + lampL)*vec3(0.88, 0.9, 0.92), clamp(foam, 0.0, 1.0)*0.33); // x1.5 opaque (was 0.22)
         col += vec3(0.75, 0.8, 1.0) * uFlash * 0.5;
         float clearW = 1.0 - smoothstep(0.35, 1.7, depth); // ~5 m strip along the shore
         float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW), 0.0, 1.0);
