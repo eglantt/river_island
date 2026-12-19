@@ -23,7 +23,7 @@ import { createFlashlight } from './flashlight.js';
 import { createGrass2 } from './grass2.js';
 import { createReeds2 } from './reeds2.js';
 
-const VERSION = '0.0.98 alpha';
+const VERSION = '0.0.99 alpha';
 const $ = (id) => document.getElementById(id);
 document.querySelectorAll('.ver').forEach((e) => { e.textContent = 'Версия ' + VERSION; });
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -193,7 +193,7 @@ function build() {
   applyRenderQuality();
 }
 
-const walkable = (x, z) => world.H(x, z) > 0.08 && (world.islandE(x, z) < 1.25 || world.bar.q(x, z) < 1.2) && !world.trunks.some(([tx, tz, r, k]) => k !== 'stone' && (tx - x) ** 2 + (tz - z) ** 2 < r * r) && !(world.stoneTop(x, z) - world.H(x, z) > 0.9) && !camp.blocks(x, z);
+const walkable = (x, z) => world.H(x, z) > 0.08 && (world.islandE(x, z) < 1.25 || world.bar.q(x, z) < 1.2) && !world.trunks.some(([tx, tz, r, k]) => k !== 'stone' && (tx - x) ** 2 + (tz - z) ** 2 < r * r) && !(world.stoneTop(x, z) - world.H(x, z) > 0.9) && !camp.blocks(x, z, P.jy > 0.25, P.pos.x, P.pos.z); // (0.0.99) over the fire in a jump
 
 // ---------- input ----------
 const keys = {}; let joy = null, look = null, rjoy = null; const jv = { x: 0, y: 0 }, rv = { x: 0, y: 0 }; let lookDX = 0, lookDY = 0, jumpReq = false;

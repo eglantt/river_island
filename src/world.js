@@ -484,13 +484,14 @@ export function buildWorld(seed, Q) {
 
   // ---------- water + depth texture ----------
   {
-    const W = 768, Hh = 384, box = U.uDepthBox.value.set(-480, -240, 960, 480), d = new Uint8Array(W * Hh * 4);
+    // (0.0.99) twice as fine (0.625 m a texel) and in half floats (was 8 bits: 1.6 cm steps in depth), for the soft
+    // waterline (shaders.js: the water fades out over its last few cm of depth); depth / 4 in the red channel as before
+    const W = 1536, Hh = 768, box = U.uDepthBox.value.set(-480, -240, 960, 480), d = new Uint16Array(W * Hh);
     for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
       const wx = box.x + (x + 0.5) / W * box.z, wz = box.y + (y + 0.5) / Hh * box.w;
-      const v = Math.max(0, Math.min(1, -H(wx, wz) / 4)) * 255, k = (y * W + x) * 4;
-      d[k] = d[k + 1] = d[k + 2] = v; d[k + 3] = 255;
+      d[y * W + x] = THREE.DataUtils.toHalfFloat(Math.max(0, Math.min(1, -H(wx, wz) / 4)));
     }
-    const tex = new THREE.DataTexture(d, W, Hh, THREE.RGBAFormat); tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
+    const tex = new THREE.DataTexture(d, W, Hh, THREE.RedFormat, THREE.HalfFloatType); tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
     if (U.tDepth.value) U.tDepth.value.dispose(); U.tDepth.value = tex;
     const wg = new THREE.PlaneGeometry(2600, 2600, 1, 1); wg.rotateX(-Math.PI / 2);
     const water = new THREE.Mesh(wg, waterMaterial()); water.renderOrder = 2; group.add(water);

@@ -1048,7 +1048,11 @@ export function waterMaterial() {
         float alpha = clamp(mix(0.42, 0.97, smoothstep(0.0, 1.4, depth)) * (1.0 - clearW * 0.82) + fres * mix(0.5, 0.25, clearW) + foam*0.15, 0.0, 1.0);
         col += (uAmb + uSunCol * uSunVis * 0.4) * (snkRim * 0.2 + snkCrest * 0.22);
         alpha = mix(alpha, alpha * 0.28, snkClr);
-        alpha = mix(alpha, alpha * 0.35, fSpot);
+        // (0.0.99) the torch clears the shallows, but not the last ~25 cm at the waterline: there the edge stays seen
+        alpha = mix(alpha, alpha * 0.35, fSpot * smoothstep(0.04, 0.3, depth));
+        // (0.0.99) a soft waterline: the water fades out over its last ~3 cm of depth (from the smooth depth map), so the
+        // edge follows a smooth curve, not the straight cuts of the ground's triangles
+        alpha *= smoothstep(0.0, 0.035, depth);
         // over deep water the feet of a swimming bird show faintly through the water: a small soft ellipse under the
         // body, only where the water is deep (the shallows are clear anyway) and when looked at from above; the
         // surface itself (ripples, glints, sky) is left as it is

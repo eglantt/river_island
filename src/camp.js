@@ -257,10 +257,15 @@ export function createCamp(world, Q, scene, coarse) {
   return {
     update, setVisible, dispose, fireP, tentP, yaw, halfW: 1.1, halfL: 0.85, get pitR() { return pitR; },
     get state() { return { fire, smoke: smokeAmt, out }; },
-    blocks: (x, z) => {
+    // (0.0.99) the fire can be jumped over: in the air (air) its circle lets through; landed inside it (from px, pz)
+    // only steps away from the fire are let through. The tent always blocks
+    blocks: (x, z, air = false, px, pz) => {
       if (!group.visible) return false;
       const dx = x - tentP.x, dz = z - tentP.z, lx = dx * Math.cos(yaw) - dz * Math.sin(yaw), lz = dx * Math.sin(yaw) + dz * Math.cos(yaw);
-      return (Math.abs(lx) < 1.15 && Math.abs(lz) < 0.92) || Math.hypot(x - fireP.x, z - fireP.z) < 0.75;
+      if (Math.abs(lx) < 1.15 && Math.abs(lz) < 0.92) return true;
+      const d = Math.hypot(x - fireP.x, z - fireP.z);
+      if (d >= 0.75 || air) return false;
+      return !(px !== undefined && d > Math.hypot(px - fireP.x, pz - fireP.z));
     },
   };
 }
